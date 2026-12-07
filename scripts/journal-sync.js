@@ -662,24 +662,32 @@ export class JournalSync {
     this.E.log(`pushed "${entry.name}${entry.pages.size > 1 ? " / " + page.name : ""}" to LegendKeeper`);
   }
 
+  /**
+   * Both sides changed a page. The winner (`conflictPolicy`) becomes the synced text; the other
+   * version is kept as an extra GM-only page excluded from sync, flagged `conflict` so the status
+   * panel can list it and offer "keep this one".
+   */
   async resolveConflict(page, lk, ctx) {
     const policy = get(S.conflictPolicy);
     const entry = page.parent;
     this.E.warn(`"${entry.name} / ${page.name}" changed in both Foundry and LegendKeeper; ${policy === "lk" ? "LegendKeeper" : "Foundry"} wins`);
+    const keepCopy = (source, content) => entry.createEmbeddedDocuments("JournalEntryPage", [{
+      name: `${page.name} (${source === "foundry" ? "Foundry" : "LegendKeeper"} copy ${new Date().toLocaleString()})`, type: "text",
+      text: { content, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+      // a backup for the GM to review: never visible to players, whatever the entry allows
+      ownership: { ...(page.toObject().ownership ?? {}), default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE },
+      sort: page.sort + 1,
+      flags: { [MODULE_ID]: { exclude: true, conflict: { pageId: page.id, source, at: Date.now() } } },
+    }], syncOpt());
     if (policy === "foundry") {
+      // keep LegendKeeper's text as the copy, then push the Foundry text over it
+      await keepCopy("lk", blocksToHtml(lk.blocks, ctx));
       await page.update({ [`flags.${MODULE_ID}.version`]: lk.version, [`flags.${MODULE_ID}.blocks`]: lk.blocks }, syncOpt());
       return this.pushPage(page, { ctx, lkVersion: lk.version });
     }
-    // keep the Foundry text as an excluded copy, then take LK's version
-    const stamp = new Date().toLocaleString();
+    // keep the Foundry text as the copy, then take LK's version
     const mine = page.text?.content ?? "";
-    await entry.createEmbeddedDocuments("JournalEntryPage", [{
-      name: `${page.name} (Foundry copy ${stamp})`, type: "text",
-      text: { content: mine, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
-      // a backup for the GM to review: never visible to players, whatever the entry allows
-      ownership: { ...(page.toObject().ownership ?? {}), default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE },
-      flags: { [MODULE_ID]: { exclude: true } },
-    }], syncOpt());
+    await keepCopy("foundry", mine);
     await this.applyLk(page, lk, ctx, { expectHtml: mine });
   }
 

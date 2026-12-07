@@ -19,6 +19,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
       syncNow: FoundryKeeperConfig.#onSyncNow,
       copyToLk: FoundryKeeperConfig.#onCopyToLk,
       copyFromLk: FoundryKeeperConfig.#onCopyFromLk,
+      openStatus: () => game.foundrykeeper.openStatus(),
     },
   };
 
@@ -111,6 +112,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
       <footer class="form-footer">
         <button type="submit"><i class="fa-solid fa-floppy-disk"></i> Save</button>
         <button type="button" data-action="syncNow"${s.leader ? "" : " disabled"}><i class="fa-solid fa-arrows-rotate"></i> Sync now</button>
+        <button type="button" data-action="openStatus"><i class="fa-solid fa-list-check"></i> Sync status</button>
       </footer>`;
     const div = document.createElement("div");
     div.innerHTML = html;

@@ -5,6 +5,7 @@
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
@@ -17,9 +18,12 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerStatusPanel();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
+    /** Open the sync status panel (queue, errors, conflicts). */
+    openStatus() { return FoundryKeeperStatus.show(); },
     /** Run a full sync now (on whichever GM client is the sync leader). */
     syncNow() {
       if (engine.running) return engine.syncNow();
