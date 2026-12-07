@@ -118,6 +118,7 @@ export class LegendKeeperSearch extends ApplicationV2 {
   /** Run a search and redraw the results. Answers that arrive after a newer search are dropped. */
   async search(q) {
     clearTimeout(this._timer);
+    this._timer = null;
     const query = String(q ?? "").trim().slice(0, 500);
     const seq = ++this._seq;
     if (!query) { this.results = []; this.status = ""; return this._drawResults(); }
@@ -150,7 +151,7 @@ export class LegendKeeperSearch extends ApplicationV2 {
     if (!ol) return;
     ol.innerHTML = this.results.map((r, i) => {
       const color = safeColor(r.color);
-      const where = r.entry
+      const where = r.entry && (!r.documentId || r.page)
         ? `<span class="fk-search-linked" data-tooltip="Synced to Foundry"><i class="fa-solid fa-book-open"></i></span>`
         : `<span class="fk-search-unlinked" data-tooltip="Not synced: opens in LegendKeeper"><i class="fa-solid fa-arrow-up-right-from-square"></i></span>`;
       return `<li data-index="${i}" role="option" aria-selected="${i === this.selected}" class="${i === this.selected ? "fk-selected" : ""}">
@@ -200,7 +201,8 @@ export class LegendKeeperSearch extends ApplicationV2 {
   openResult(r, { lk = false } = {}) {
     if (!r) return;
     const entry = r.entry && game.journal.get(r.entry.id);
-    if (lk || !entry) {
+    // a match in a document that has no synced page (a map, or one added since the last sync) lives only in LK
+    if (lk || !entry || (r.documentId && !r.page)) {
       window.open(this.lkUrl(r), "_blank", "noopener");
       return;
     }
