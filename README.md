@@ -83,6 +83,7 @@ Switching the world to a different LegendKeeper project unlinks everything first
 
 - **LegendKeeper** button in the Journal sidebar: sync now (shift-click or right-click for the settings and log).
 - Journal and scene sheets get **Open in LegendKeeper** in their header menu; journal entries also get **Sync with LegendKeeper now**.
+- **Actors can be linked to a LegendKeeper page** for reference: GMs pick **Link to LegendKeeper page** in the actor sheet's header menu (or right-click the actor) and search, or paste a page link. The sheet then offers **Open in LegendKeeper**, and **Open linked journal entry** when that page is synced. Nothing is copied between the actor and the page.
 - Right-click an entry, folder or scene → **Toggle LegendKeeper sync** to exclude it.
 - `game.foundrykeeper.syncNow()` from the console.
 
@@ -111,4 +112,5 @@ Code map:
 - `scripts/geometry.js`: map coordinates
 - `scripts/engine.js`: leader election, queue, polling, hooks
 - `scripts/ui.js`: settings window, sidebar button, header and context menu entries
+- `scripts/actor-link.js`: actor → LegendKeeper page links (reference only)
 - `relay/`: the PATCH relay (Cloudflare Worker and Node versions)

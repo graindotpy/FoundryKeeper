@@ -5,6 +5,7 @@
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { registerActorLinks } from "./actor-link.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
@@ -17,6 +18,7 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerActorLinks();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
