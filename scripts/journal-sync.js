@@ -556,8 +556,7 @@ export class JournalSync {
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
     for (const p of dirty) await this.syncPage(p, { ctx });
-    // media pages never take LK content, so only a Foundry change (dirty, above) needs a request
-    for (const p of rest.filter(p => !isMediaPage(p)).slice(0, Math.max(0, budget))) await this.syncPage(p, { ctx });
+    for (const p of rest.slice(0, Math.max(0, budget))) await this.syncPage(p, { ctx });
   }
 
   /** Compare one linked page with LK and move content whichever way is needed. */
@@ -566,13 +565,14 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did || !this.syncable(page) || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
+    // visibility first, so newly hidden text is never shown to players
+    await this.reconcileDocHidden(page);
     if (isMediaPage(page)) {
-      // one way: push when the file, caption or name changed in Foundry; LK edits are not pulled
+      // content goes one way: push when the file, caption or name changed in Foundry; LK edits are not pulled
+      this.checked.set(did, Date.now());
       if (hashString(this.pageSource(page)) !== flag(page, "hash")) return this.pushPage(page, { ctx });
       return;
     }
-    // visibility first, so newly hidden text is never shown to players
-    await this.reconcileDocHidden(page);
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) {
