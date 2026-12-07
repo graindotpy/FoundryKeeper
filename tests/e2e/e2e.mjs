@@ -464,11 +464,22 @@ try {
     await lk("PUT", `/resources/${goose.flags.resourceId}/docs/${goose.pages[0].flags.documentId}/blocks`, { blocks: [...gcur.blocks, { kind: "paragraph", content: [{ text: "LK side edit." }] }] });
     await ev(async () => { const p = game.journal.getName("FK E2E Gilded Goose").pages.contents[0]; await p.update({ "text.content": "<p>Foundry side edit.</p>" }); });
     const gpages = (await entryByName("FK E2E Gilded Goose")).pages.length;
+    // a linked scene whose LK pin was deleted: the copy must not delete the Foundry note
+    const ms = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const notesBefore = await ev(() => game.scenes.getName("FK E2E Map Renamed").notes.size);
+    const mfeats = (await lk("GET", `/resources/${ms.resourceId}/docs/${ms.documentId}/features`)).data;
+    await lk("DELETE", `/resources/${ms.resourceId}/docs/${ms.documentId}/features/${mfeats[0].id}`);
     const out = await ev(() => game.foundrykeeper.importToLegendKeeper());
     assert.ok(out, "copy returned a result");
+    assert.equal(await ev(() => game.scenes.getName("FK E2E Map Renamed").notes.size), notesBefore, "no Foundry notes deleted");
     const gafter = await entryByName("FK E2E Gilded Goose");
     assert.match(gafter.pages[0].html, /Foundry side edit/, "source text untouched");
     assert.equal(gafter.pages.length, gpages, "no conflict copy page created");
+    // conflict backups are GM-only
+    await ev(async () => { const E = game.foundrykeeper.engine; const p = game.journal.getName("FK E2E Gilded Goose").pages.contents[0];
+      await E.journals.resolveConflict(p, await E.client.getBlocks(game.journal.getName("FK E2E Gilded Goose").flags.foundrykeeper.resourceId, p.flags.foundrykeeper.documentId), E.journals.converterContext()); });
+    const copies = await ev(() => game.journal.getName("FK E2E Gilded Goose").pages.filter(p => /Foundry copy/.test(p.name)).map(p => p.ownership.default));
+    assert.ok(copies.length && copies.every(o => o === 0), JSON.stringify(copies));
     const e = await entryByName("FK Bulk Foundry Lore");
     const folderRid = await ev(() => game.folders.getName("FK Bulk Folder").flags.foundrykeeper?.resourceId);
     const r = await lk("GET", `/resources/${e.flags.resourceId}`);

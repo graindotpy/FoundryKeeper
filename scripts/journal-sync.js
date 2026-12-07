@@ -660,6 +660,8 @@ export class JournalSync {
     await entry.createEmbeddedDocuments("JournalEntryPage", [{
       name: `${page.name} (Foundry copy ${stamp})`, type: "text",
       text: { content: mine, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+      // a backup for the GM to review: never visible to players, whatever the entry allows
+      ownership: { ...(page.toObject().ownership ?? {}), default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE },
       flags: { [MODULE_ID]: { exclude: true } },
     }], syncOpt());
     await this.applyLk(page, lk, ctx, { expectHtml: mine });

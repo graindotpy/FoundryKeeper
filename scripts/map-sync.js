@@ -125,9 +125,19 @@ export class MapSync {
     for (const scene of game.scenes) {
       if (!this.isSyncable(scene)) continue;
       await this.pushScene(scene);
-      if (flag(scene, "mapImage")) { await this.syncPins(scene); maps++; }
+      if (flag(scene, "mapImage")) { await this.pushPinsOnly(scene); maps++; }
     }
     return { maps };
+  }
+
+  /** Push-only pin pass: new notes become pins, moved/retargeted notes update theirs; notes are never changed. */
+  async pushPinsOnly(scene) {
+    if (!get(S.pushNotes)) return;
+    for (const note of scene.notes) {
+      if (flag(note, "exclude")) continue;
+      if (!flag(note, "featureId")) await this.pushNoteCreate(note, scene);
+      else await this.pushNoteUpdate(note);
+    }
   }
 
   /**
@@ -231,6 +241,7 @@ export class MapSync {
       [`flags.${MODULE_ID}.featureId`]: feature.id,
       [`flags.${MODULE_ID}.pos`]: feature.pos,
       [`flags.${MODULE_ID}.name`]: name,
+      [`flags.${MODULE_ID}.uri`]: feature.uri ?? null,
     };
     if (color && /^#[0-9a-f]{6}$/i.test(color)) data["texture.tint"] = color;
     return data;
@@ -267,7 +278,7 @@ export class MapSync {
         // link/name changes from LK
         const d = this.noteData(f, scene, idx);
         const u = {};
-        if ((d.entryId ?? null) !== (note.entryId ?? null) || (d.pageId ?? null) !== (note.pageId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; }
+        if ((d.entryId ?? null) !== (note.entryId ?? null) || (d.pageId ?? null) !== (note.pageId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; }
         if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
         if (Object.keys(u).length) {
           const ex = toUpdate.find(x => x._id === note.id);
