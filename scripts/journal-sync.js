@@ -148,8 +148,22 @@ export class JournalSync {
     const scope = this.computeScope(all);
     this.E.state.known ??= {};
     await this.pushOfflineChanges(scope, true, { deletions: false });
+    // push-only: linked pages edited in Foundry go to LK unless LK changed too (then they're left
+    // for ongoing sync's conflict policy); nothing is pulled into Foundry
     const idx = this.index();
-    await this.checkContent(0, idx, this.converterContext(idx));
+    const ctx = this.converterContext(idx);
+    for (const page of idx.pages.values()) {
+      if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
+      const f = flags(page);
+      const html = page.text?.content ?? "";
+      if (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx)) continue;
+      const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
+      if (lk.version !== f.version) {
+        this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
+        continue;
+      }
+      await this.pushPage(page, { ctx, lkVersion: lk.version, pushOnly: true });
+    }
     await this.E.saveState();
     return { entries: game.journal.filter(e => flag(e, "resourceId")).length };
   }
@@ -601,7 +615,7 @@ export class JournalSync {
     return mapImageUrls(blocks, u => map.get(u) ?? null);
   }
 
-  async pushPage(page, { ctx, lkVersion } = {}) {
+  async pushPage(page, { ctx, lkVersion, pushOnly = false } = {}) {
     const entry = page.parent;
     if (flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
@@ -620,6 +634,7 @@ export class JournalSync {
       res = await this.client.putBlocks(rid, did, blocks, lkVersion ?? f.version ?? undefined);
     } catch (err) {
       if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
+        if (pushOnly) { this.E.warn(`"${entry.name} / ${page.name}" changed in LegendKeeper meanwhile; not copied`); return; }
         const lk = await this.client.getBlocks(rid, did);
         return this.resolveConflict(page, lk, ctx);
       }

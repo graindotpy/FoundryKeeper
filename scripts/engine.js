@@ -142,8 +142,10 @@ export class SyncEngine {
     this.pending++;
     this.emit();
     const run = this.chain.then(async () => {
-      if (!this.running && !force) return;
-      try { return await fn(); }
+      try {
+        if (!this.running && !force) return; // stopped meanwhile: skip, but still release `pending`
+        return await fn();
+      }
       catch (err) {
         this.lastError = { t: Date.now(), msg: `${label}: ${err.message ?? err}` };
         this.warn(`${label} failed`, err);

@@ -386,6 +386,31 @@ try {
     await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 0));
   });
 
+
+  await step("pin-page: retargeting a pin to another document of the same page updates the note", async () => {
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const two = (await lkList()).find(r => r.name === "FK E2E Two Tabs");
+    const [d0, d1] = two.documents.filter(d => d.type === "page");
+    const [[s, w], [n, e]] = f.mapImage.bounds;
+    const feat = await lk("POST", `/resources/${f.resourceId}/docs/${f.documentId}/features`, { type: "pin", name: "Tabs", pos: [n - 50 * (n - s) / 1920, w + 50 * (e - w) / 3840], uri: `lk://resources/${two.id}/docs/${d0.id}` });
+    await syncNow();
+    const pageOf = () => ev(fid => { const n = game.scenes.getName("FK E2E Map Renamed").notes.find(x => x.flags.foundrykeeper?.featureId === fid); return n?.page?.flags.foundrykeeper?.documentId ?? null; }, feat.id);
+    assert.equal(await pageOf(), d0.id);
+    await lk("PATCH", `/resources/${f.resourceId}/docs/${f.documentId}/features/${feat.id}`, { uri: `lk://resources/${two.id}/docs/${d1.id}` });
+    await syncNow();
+    assert.equal(await pageOf(), d1.id);
+  });
+
+  await step("queue: tasks skipped by a stop don't block later polls", async () => {
+    await ev(async () => {
+      const E = game.foundrykeeper.engine;
+      for (let i = 0; i < 3; i++) E.enqueue("noop", async () => new Promise(r => setTimeout(r, 200)));
+      E.stop(); E.start();
+    });
+    await idle();
+    assert.equal(await ev(() => game.foundrykeeper.engine.pending), 0);
+  });
+
   await step("exclude: an excluded entry stops syncing both ways", async () => {
     const e = await entryByName("FK E2E Rumour");
     await ev(() => game.journal.getName("FK E2E Rumour").setFlag("foundrykeeper", "exclude", true));
@@ -433,8 +458,17 @@ try {
     });
     await sleep(1500);
     assert.ok(!(await entryByName("FK Bulk Foundry Lore")).flags?.resourceId, "sync is off, so nothing was pushed yet");
+    // a linked page changed on both sides: the Foundry → LK copy must not pull LK's text into Foundry
+    const goose = await entryByName("FK E2E Gilded Goose");
+    const gcur = await lk("GET", `/resources/${goose.flags.resourceId}/docs/${goose.pages[0].flags.documentId}/blocks`);
+    await lk("PUT", `/resources/${goose.flags.resourceId}/docs/${goose.pages[0].flags.documentId}/blocks`, { blocks: [...gcur.blocks, { kind: "paragraph", content: [{ text: "LK side edit." }] }] });
+    await ev(async () => { const p = game.journal.getName("FK E2E Gilded Goose").pages.contents[0]; await p.update({ "text.content": "<p>Foundry side edit.</p>" }); });
+    const gpages = (await entryByName("FK E2E Gilded Goose")).pages.length;
     const out = await ev(() => game.foundrykeeper.importToLegendKeeper());
     assert.ok(out, "copy returned a result");
+    const gafter = await entryByName("FK E2E Gilded Goose");
+    assert.match(gafter.pages[0].html, /Foundry side edit/, "source text untouched");
+    assert.equal(gafter.pages.length, gpages, "no conflict copy page created");
     const e = await entryByName("FK Bulk Foundry Lore");
     const folderRid = await ev(() => game.folders.getName("FK Bulk Folder").flags.foundrykeeper?.resourceId);
     const r = await lk("GET", `/resources/${e.flags.resourceId}`);

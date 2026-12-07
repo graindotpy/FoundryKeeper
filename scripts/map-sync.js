@@ -267,7 +267,7 @@ export class MapSync {
         // link/name changes from LK
         const d = this.noteData(f, scene, idx);
         const u = {};
-        if ((d.entryId ?? null) !== (note.entryId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; }
+        if ((d.entryId ?? null) !== (note.entryId ?? null) || (d.pageId ?? null) !== (note.pageId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; }
         if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
         if (Object.keys(u).length) {
           const ex = toUpdate.find(x => x._id === note.id);
