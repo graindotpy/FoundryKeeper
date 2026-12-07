@@ -39,6 +39,7 @@ export function registerPinVisibility() {
   });
   // a pin hidden or revealed in LK: Foundry doesn't refresh a note for a flag change, so do it here
   Hooks.on("updateNote", (doc, changes) => {
-    if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.hidden`)) doc.object?.renderFlags.set({ refreshState: true });
+    const f = changes.flags?.[MODULE_ID];
+    if (f && ("hidden" in f || "-=hidden" in f)) doc.object?.renderFlags.set({ refreshState: true });
   });
 }
