@@ -4,6 +4,7 @@
  */
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
+import { registerPinVisibility } from "./pin-visibility.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
 
 const SOCKET = `module.${MODULE_ID}`;
@@ -17,6 +18,7 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerPinVisibility();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,

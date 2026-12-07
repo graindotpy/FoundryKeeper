@@ -12,6 +12,7 @@
 import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
 import { lkPosToScene, sceneToLkPos, samePos } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
+import { isFeatureHidden } from "./pin-visibility.js";
 
 const VIDEO = /\.(webm|mp4|m4v|ogv|ogg)(\?|$)/i;
 const DEFAULT_ICON = "icons/svg/book.svg";
@@ -226,7 +227,7 @@ export class MapSync {
     return { entry, page, rid };
   }
 
-  noteData(feature, scene, idx) {
+  noteData(feature, scene, idx, hidden = false) {
     const img = flag(scene, "mapImage");
     const pt = lkPosToScene(feature.pos, img, this.rect(scene));
     const { entry, page } = this.entryFor(feature, idx);
@@ -242,6 +243,7 @@ export class MapSync {
       [`flags.${MODULE_ID}.pos`]: feature.pos,
       [`flags.${MODULE_ID}.name`]: name,
       [`flags.${MODULE_ID}.uri`]: feature.uri ?? null,
+      [`flags.${MODULE_ID}.hidden`]: hidden,
     };
     if (color && /^#[0-9a-f]{6}$/i.test(color)) data["texture.tint"] = color;
     return data;
@@ -254,6 +256,8 @@ export class MapSync {
     try { features = await this.client.listFeatures(resourceId, documentId); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
     const pins = features.filter(f => f.type === "pin" && Array.isArray(f.pos));
+    const byId = new Map(features.map(f => [f.id, f]));
+    const hiddenOf = f => isFeatureHidden(f, byId);
     const idx = this.E.journals.index();
     const notes = scene.notes.contents;
     const byFeature = new Map(notes.filter(n => flag(n, "featureId")).map(n => [flag(n, "featureId"), n]));
@@ -262,7 +266,7 @@ export class MapSync {
     if (get(S.syncPins)) {
       for (const f of pins) {
         const note = byFeature.get(f.id);
-        if (!note) { toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx))); continue; }
+        if (!note) { toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx, hiddenOf(f)))); continue; }
         const nf = flags(note);
         const lkMoved = !samePos(f.pos, nf.pos, img);
         const notePos = sceneToLkPos({ x: note.x, y: note.y }, img, this.rect(scene));
@@ -280,6 +284,7 @@ export class MapSync {
         const u = {};
         if ((d.entryId ?? null) !== (note.entryId ?? null) || (d.pageId ?? null) !== (note.pageId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; }
         if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
+        if (hiddenOf(f) !== !!nf.hidden) u[`flags.${MODULE_ID}.hidden`] = hiddenOf(f);
         if (Object.keys(u).length) {
           const ex = toUpdate.find(x => x._id === note.id);
           if (ex) Object.assign(ex, u); else toUpdate.push({ _id: note.id, ...u });
