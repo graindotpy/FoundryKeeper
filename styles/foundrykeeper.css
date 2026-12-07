@@ -28,3 +28,5 @@ blockquote.fk-callout-error { border-left-color: #ef4444; }
 a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Font Awesome 6 Pro"); font-weight: 900; margin-right: 0.2em; font-size: 0.85em; opacity: 0.7; }
 .foundrykeeper-config .form-fields input[type="url"], .foundrykeeper-config .form-fields input[type="password"] { flex: 1; }
 .foundrykeeper-config .fk-copy-buttons { display: flex; gap: 0.5rem; }
+
+.fk-template-picker .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; }
