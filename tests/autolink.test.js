@@ -67,6 +67,11 @@ test("html: data-uuid links count as already linked", () => {
   assert.equal(res.changed, false);
 });
 
+test("html: shorthand @JournalEntry links count as already linked", () => {
+  const res = autoLinkHtml("<p>@JournalEntry[gate]{the gate}, then Iron Gate.</p>", buildMatcher(targets), { ...opts, keyForUuid: u => u === "JournalEntry.gate" ? "r-gate" : null });
+  assert.equal(res.changed, false);
+});
+
 test("html: linked output converts to LK mentions", () => {
   const res = autoLinkHtml("<p>Ask Varn about Saltmarsh.</p>", buildMatcher(targets), opts);
   const blocks = htmlToBlocks(res.html, {

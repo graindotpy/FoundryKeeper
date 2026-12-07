@@ -96,17 +96,26 @@ export class AutoLinker {
   /** Refresh the LK resource list (names and aliases), at most every few minutes unless forced. */
   async refresh({ force = false } = {}) {
     const synced = this.E.journals?.resources;
-    if (synced?.size && this.E.running && this.E.lastSync && Date.now() - this.E.lastSync < CACHE_MS) {
+    if (synced?.size && this.E.running && this.E.state?.projectId === get(S.projectId) && this.E.lastSync && Date.now() - this.E.lastSync < CACHE_MS) {
+      this.projectId = get(S.projectId);
       this.resources = synced; this.fetchedAt = this.E.lastSync;
       return this.resources;
     }
+    const projectId = get(S.projectId);
+    if (this.projectId !== projectId) { this.resources = null; this.projectId = projectId; }
     if (!force && this.resources && Date.now() - this.fetchedAt < CACHE_MS) return this.resources;
     if (!game.user.isGM || !this.E.isConfigured()) return this.resources;
-    const client = this.E.client ?? this.E.makeClient();
-    const all = await client.listAllResources();
+    const all = await this.client().listAllResources();
+    if (get(S.projectId) !== projectId) return null; // switched project meanwhile
     this.resources = new Map(all.map(r => [r.id, r]));
     this.fetchedAt = Date.now();
     return this.resources;
+  }
+
+  /** An LK client for the configured project (the engine's, unless it belongs to another project). */
+  client() {
+    const c = this.E.client;
+    return c && c.projectId === get(S.projectId) ? c : this.E.makeClient();
   }
 
   /** The link key of an entry: its LK resource id when synced, else its UUID. */
@@ -125,7 +134,7 @@ export class AutoLinker {
    * @param {User[]} [opts.audience]  only entries all of these users can see (chat)
    */
   foundryTargets({ audience = null } = {}) {
-    const resources = this.resources ?? new Map();
+    const resources = (this.projectId === get(S.projectId) && this.resources) || new Map();
     const targets = [];
     const linked = new Set();
     for (const entry of game.journal) {
@@ -238,8 +247,9 @@ export class AutoLinker {
   /** Link LK pages that have no Foundry copy (those are linked through Foundry instead). */
   async linkLegendKeeper({ dryRun = false, only = null } = {}) {
     const out = { lkLinks: 0, lkPages: 0, skipped: 0 };
-    const client = this.E.client ?? this.E.makeClient();
-    const resources = this.resources ?? await this.refresh({ force: true });
+    const client = this.client();
+    const resources = await this.refresh();
+    if (!resources) return out;
     const all = [...resources.values()];
     const mapsId = get(S.mapsParentId);
     const matcher = buildMatcher(all.filter(r => r.id !== mapsId).map(r => ({ key: r.id, names: [r.name, ...(r.aliases ?? [])] })), this.matcherOpts());

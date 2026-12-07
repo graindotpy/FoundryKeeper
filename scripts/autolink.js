@@ -87,7 +87,9 @@ function newState({ firstOnly = true, selfKey = null, linked = [] } = {}) {
 // ------------------------------------------------------------------ Foundry HTML
 
 // Foundry content links written as text, e.g. @UUID[JournalEntry.abc]{Label}
-const ENRICHER = /@UUID\[([^\]]+)\](?:\{[^}]*\})?|@(?:JournalEntry|JournalEntryPage|Actor|Item|Scene|RollTable|Macro)\[([^\]]+)\](?:\{[^}]*\})?/g;
+const ENRICHER = /@UUID\[([^\]]+)\](?:\{[^}]*\})?|@(JournalEntry|JournalEntryPage|Actor|Item|Scene|RollTable|Macro)\[([^\]]+)\](?:\{[^}]*\})?/g;
+/** The UUID an enricher match points at (shorthand @JournalEntry[id] is JournalEntry.id). */
+const enricherUuid = m => m[1] ?? (m[3].includes(".") ? m[3] : `${m[2]}.${m[3]}`);
 const SKIP_TAGS = new Set(["A", "CODE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "SUMMARY", "SCRIPT", "STYLE", "TEXTAREA", "BUTTON"]);
 
 function skipped(node, root) {
@@ -136,8 +138,7 @@ export function autoLinkHtml(html, matcher, opts = {}) {
     ENRICHER.lastIndex = 0;
     let m;
     while ((m = ENRICHER.exec(t.textContent ?? ""))) {
-      const uuid = m[1] ?? null;
-      const k = uuid && opts.keyForUuid?.(uuid);
+      const k = opts.keyForUuid?.(enricherUuid(m));
       if (k) state.linked.add(k);
     }
   }
