@@ -7,7 +7,7 @@
  * Everything it creates is named "calendar-sync test..." and removed at the end; the world time
  * and calendar settings are restored.
  *
- * Env: CDP_URL, FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
+ * Env: CDP_URL (optional: without it a local headless Chromium is launched, CHROMIUM_PATH optional), FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
  *      RELAY_URL (optional), SHOT (optional path for a screenshot of the calendar window)
  */
 import { chromium } from "playwright-core";
@@ -40,8 +40,10 @@ const projects = await (await fetch("https://www.legendkeeper.com/api/v3/project
 if (projects.data.length !== 1 || projects.data[0].id !== PROJECT) throw new Error("the LK key must reach exactly the scratch project");
 const calendars = (await lk("GET", "/calendars")).data;
 
-const browser = await chromium.connectOverCDP(env("CDP_URL"));
-const context = browser.contexts()[0];
+// CDP_URL: drive an existing browser; otherwise launch a local headless Chromium (CHROMIUM_PATH optional)
+const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL)
+  : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const context = process.env.CDP_URL ? browser.contexts()[0] : await browser.newContext({ viewport: { width: 1600, height: 1000 } });
 const page = await context.newPage();
 // serve this checkout's module code to this tab only
 await page.route(/\/modules\/foundrykeeper\/(scripts|styles|lang)\/.*/, async route => {
