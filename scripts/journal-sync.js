@@ -753,6 +753,13 @@ export class JournalSync {
    */
   async pushEntryFromTemplate(entry) {
     const templateId = flag(entry, "templateId");
+    // from-template can't create a hidden page, so hiding it takes a PATCH (relay). Without one, a
+    // GM who hides new pages gets a plain hidden page rather than a template copy players can see.
+    if (get(S.createHidden) && !this.E.canPatch("hiding pages made from LegendKeeper templates")) {
+      this.E.warn(`"${entry.name}": made a blank hidden page instead of using the template (needs the relay)`);
+      await entry.update({ [`flags.${MODULE_ID}.-=templateId`]: null }, syncOpt());
+      return this.pushEntryCreate(entry);
+    }
     const parentId = await this.parentResourceFor(entry);
     const id = flag(entry, "pendingId") ?? newLkId();
     if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
@@ -768,7 +775,7 @@ export class JournalSync {
         return this.pushEntryCreate(entry);
       } else throw err;
     }
-    if (get(S.createHidden) && !r.isHidden && this.E.canPatch("hiding pages made from templates")) {
+    if (get(S.createHidden) && !r.isHidden) {
       await this.client.updateResource(r.id, { isHidden: true });
     }
     await entry.update({
@@ -778,8 +785,9 @@ export class JournalSync {
     }, syncOpt());
     this.E.state.known[r.id] = 1;
     // the template's documents become pages, filled from LK
+    // create every page first, so mentions between the copied documents resolve to their pages
     const knownDocs = (this.E.state.knownDocs ??= {});
-    const ctx = this.converterContext();
+    const created = [];
     for (const d of this.pageDocs(r)) {
       let docHidden;
       try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = true; }
@@ -789,8 +797,10 @@ export class JournalSync {
         flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString(""), docHidden } },
       }], syncOpt());
       knownDocs[d.id] = 1;
-      await this.pullPage(page, { ctx, force: true });
+      created.push(page);
     }
+    const ctx = this.converterContext();
+    for (const page of created) await this.pullPage(page, { ctx, force: true });
     // pages the GM already added before the sync ran (rare) are pushed as extra documents
     for (const p of entry.pages) if (p.type === "text" && !flag(p, "documentId") && !flag(p, "exclude")) await this.pushPageCreate(p);
     this.E.log(`created LegendKeeper page "${entry.name}" from a template`);
