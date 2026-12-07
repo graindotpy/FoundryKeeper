@@ -7,7 +7,7 @@
  * Everything it creates is named "calendar-sync test..." and removed at the end; the world time
  * and calendar settings are restored.
  *
- * Env: CDP_URL, FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT,
+ * Env: CDP_URL, FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
  *      RELAY_URL (optional), SHOT (optional path for a screenshot of the calendar window)
  */
 import { chromium } from "playwright-core";
@@ -20,7 +20,7 @@ import { LKCalendar } from "../../scripts/lk-calendar.js";
 const env = k => { const v = process.env[k]; if (!v) throw new Error(`set ${k}`); return v; };
 const FOUNDRY = env("FOUNDRY_URL"), WORLD = env("FOUNDRY_WORLD"), PROJECT = env("LK_PROJECT");
 const KEY = readFileSync(env("LK_KEY_FILE"), "utf8").trim();
-const PW = readFileSync(env("FOUNDRY_PW_FILE"), "utf8").trim();
+const PW = process.env.FOUNDRY_PW_FILE ? readFileSync(process.env.FOUNDRY_PW_FILE, "utf8").trim() : ""; // extra test GMs have no password
 const RELAY = process.env.RELAY_URL ?? "";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
