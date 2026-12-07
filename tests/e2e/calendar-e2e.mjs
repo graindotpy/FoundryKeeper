@@ -78,7 +78,7 @@ async function arm(relay = RELAY) {
   await ev(async ({ key, project, relay }) => {
     const E = game.foundrykeeper.engine;
     if (game.settings.get("foundrykeeper", "apiKey") !== key) await game.settings.set("foundrykeeper", "apiKey", key);
-    if (game.settings.get("foundrykeeper", "projectId") !== project) throw new Error("the world is linked to another LK project");
+    // the calendar sync only uses this client, so the world's own sync settings are left alone
     E.stop?.();
     E.client = new (E.makeClient().constructor)({ apiKey: key, projectId: project, relayUrl: relay || null });
     E.state = foundry.utils.deepClone(game.settings.get("foundrykeeper", "state") ?? {});
@@ -92,7 +92,7 @@ const marker = async (tl) => {
   return st?.eventId ? lk("GET", `/resources/${tl.resourceId}/docs/${tl.documentId}/events/${st.eventId}`) : null;
 };
 
-let tl = null, original = null;
+let tl = null, original = null, root = null;
 try {
   await login();
   original = await ev(() => ({ time: game.time.worldTime, spec: game.settings.get("foundrykeeper", "calendarSpec"), timeline: game.settings.get("foundrykeeper", "calendarTimeline"), calendar: CONFIG.time.worldCalendarConfig.name }));
@@ -101,12 +101,13 @@ try {
   await arm();
 
   await step("link: a new Harptos timeline becomes the world calendar", async () => {
-    tl = await ev(async () => {
+    root = (await lk("POST", "/resources", { name: "calendar-sync test" })).id; // keep test data under our own root page
+    tl = await ev(async (parentId) => {
       const E = game.foundrykeeper.engine;
-      const t = await E.calendar.createTimeline(E.client, "calendar-sync test: Campaign timeline", "harptos");
+      const t = await E.calendar.createTimeline(E.client, "calendar-sync test: Campaign timeline", "harptos", parentId);
       await E.calendar.link(t, E.client);
       return t;
-    });
+    }, root);
     await idle();
     const s = await ev(() => ({ name: CONFIG.time.worldCalendarConfig.name, cls: game.time.calendar.constructor.name, id: game.foundrykeeper.calendar.calendarId, months: game.time.calendar.months.values.length, dnd5e: game.time.calendar instanceof (globalThis.dnd5e?.dataModels?.calendar?.CalendarData5e ?? Object) }));
     assert.deepEqual(s, { name: "Harptos", cls: "LegendKeeperCalendarData", id: "harptos", months: 17, dnd5e: true });
@@ -240,7 +241,7 @@ try {
       console.log(`restored: calendar ${after.name}, world time ${after.t}`);
     }
   } catch (e) { console.log("restore failed:", e.message); }
-  if (tl) await lk("DELETE", `/resources/${tl.resourceId}?cascade=true`).then(() => console.log("deleted the test timeline")).catch(e => console.log("cleanup failed:", e.message));
+  if (root) await lk("DELETE", `/resources/${root}?cascade=true`).then(() => console.log("deleted the test timeline")).catch(e => console.log("cleanup failed:", e.message));
   await page.close();
   await browser.close();
 }

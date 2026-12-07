@@ -380,9 +380,9 @@ export class CalendarSync {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** Create a new LK page holding a timeline on `calendarId`. Returns { resourceId, documentId }. */
-  async createTimeline(client, name, calendarId) {
-    const r = await client.createResource({ name, iconGlyph: "calendar-days", documents: [{ type: "time", name: "Timeline", calendarId }] });
+  /** Create a new LK page (under `parentId`, or at the root) holding a timeline on `calendarId`. Returns { resourceId, documentId }. */
+  async createTimeline(client, name, calendarId, parentId) {
+    const r = await client.createResource({ name, ...(parentId ? { parentId } : {}), iconGlyph: "calendar-days", documents: [{ type: "time", name: "Timeline", calendarId }] });
     const doc = (r.documents ?? []).find(d => d.type === "time") ?? (r.documents ?? [])[0];
     return { resourceId: r.id, documentId: doc.id };
   }
