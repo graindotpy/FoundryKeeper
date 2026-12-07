@@ -338,6 +338,67 @@ try {
     await ev(() => game.journal.getName("FK E2E Gilded Goose").sheet.close());
   });
 
+
+  await step("inflight: an edit made while a push is in flight is not lost", async () => {
+    await ev(async () => {
+      const e = game.journal.getName("FK E2E Gilded Goose"); const p = e.pages.contents[0];
+      const E = game.foundrykeeper.engine;
+      await p.update({ "text.content": "<p>Version A.</p>" }, { foundrykeeper: true });
+      E.enqueue("test push", () => E.journals.pushPage(p));
+      await new Promise(r => setTimeout(r, 30));
+      await p.update({ "text.content": "<p>Version B.</p>" });
+    });
+    await sleep(3500);
+    await idle();
+    const e = await entryByName("FK E2E Gilded Goose");
+    assert.match(e.pages[0].html, /Version B/);
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Version B/);
+  });
+
+  await step("hidden: hiding a page in LK removes the player access the import gave", async () => {
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 2));
+    const r = await lk("POST", "/resources", { name: "FK E2E Rumour", documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Public rumour." }] }] }] });
+    await syncNow();
+    assert.equal(await ev(() => game.journal.getName("FK E2E Rumour").ownership.default), 2);
+    await lk("PATCH", `/resources/${r.id}`, { isHidden: true });
+    await syncNow();
+    assert.equal(await ev(() => game.journal.getName("FK E2E Rumour").ownership.default), 0);
+    await lk("PATCH", `/resources/${r.id}`, { isHidden: false });
+    await syncNow();
+    assert.equal(await ev(() => game.journal.getName("FK E2E Rumour").ownership.default), 2);
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 0));
+  });
+
+  await step("exclude: an excluded entry stops syncing both ways", async () => {
+    const e = await entryByName("FK E2E Rumour");
+    await ev(() => game.journal.getName("FK E2E Rumour").setFlag("foundrykeeper", "exclude", true));
+    await idle();
+    await lk("PUT", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`, { blocks: [{ kind: "paragraph", content: [{ text: "Changed in LK." }] }] });
+    await ev(async () => { const p = game.journal.getName("FK E2E Rumour").pages.contents[0]; await p.update({ "text.content": "<p>Changed in Foundry.</p>" }); });
+    await sleep(3000);
+    await syncNow();
+    const after = await entryByName("FK E2E Rumour");
+    assert.match(after.pages[0].html, /Changed in Foundry/);
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Changed in LK/);
+  });
+
+  await step("ignore: 'keep it unsynced' doesn't re-create the page in LK", async () => {
+    await ev(() => game.settings.set("foundrykeeper", "lkDeleteAction", "ignore"));
+    const r = await lk("POST", "/resources", { name: "FK E2E Ephemeral", documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Soon gone." }] }] }] });
+    await syncNow();
+    assert.ok(await entryByName("FK E2E Ephemeral"));
+    await lk("DELETE", `/resources/${r.id}`);
+    await syncNow();
+    await syncNow();
+    const kept = await entryByName("FK E2E Ephemeral");
+    assert.ok(kept && !kept.flags.resourceId, "kept in Foundry, unlinked");
+    const all = await lkList();
+    assert.equal(all.filter(x => x.name === "FK E2E Ephemeral").length, 0, "not re-created in LK");
+    await ev(() => game.settings.set("foundrykeeper", "lkDeleteAction", "archive"));
+  });
+
   await step("idle: a quiet sync changes nothing", async () => {
     const before = await ev(() => game.foundrykeeper.engine.client.stats.writes);
     await syncNow();

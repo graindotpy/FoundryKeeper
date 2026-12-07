@@ -29,7 +29,8 @@ Foundry (GM's browser)                                    LegendKeeper
 | Page (resource) | Journal entry |
 | Page document (type `page`) | Text page of that entry |
 | Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
-| Hidden page | Entry with no player access |
+| Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
+| Hidden document | Page with no player access |
 | Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
 | Map pin linked to a page | Map note linked to that page's entry |
 
@@ -97,7 +98,7 @@ npm test                  # converter + coordinate unit tests (node:test, linked
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (25 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (29 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages, exclusions). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 Code map:
 

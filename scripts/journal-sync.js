@@ -64,6 +64,9 @@ export class JournalSync {
   /** Is this Foundry entry/folder inside the synced part of the journal directory? */
   inFoundryScope(doc) {
     if (flag(doc, "exclude")) return false;
+    // an excluded folder excludes everything below it
+    const folder0 = doc.documentName === "Folder" ? doc : doc.folder;
+    if (folder0 && [folder0, ...(folder0.ancestors ?? [])].some(f => flag(f, "exclude"))) return false;
     const root = this.syncFolder();
     if (doc.documentName === "Folder") {
       if (doc.type !== "JournalEntry") return false;
@@ -242,6 +245,8 @@ export class JournalSync {
       let folder = idx.folders.get(r.id);
       let entry = idx.entries.get(r.id);
       if (wasKnown && !folder && !entry) return;
+      // excluded by the user ("Toggle LegendKeeper sync"): leave both sides alone
+      if ((entry && !this.inFoundryScope(entry)) || (folder && !this.inFoundryScope(folder) && folder.id !== syncRoot?.id)) { known[r.id] = 1; return; }
 
       // ---- folder
       const depth = parentFolder ? parentFolder.depth : 0;
@@ -262,12 +267,13 @@ export class JournalSync {
         if (!entry) {
           entry = await JournalEntry.create({
             name: r.name, folder: entryFolder?.id ?? null, ownership: ownershipFor(r),
-            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden } },
           }, syncOpt());
           idx.entries.set(r.id, entry);
           this.E.log(`imported "${r.name}" from LegendKeeper`);
         } else {
           await this.reconcileMeta(entry, r, entryFolder);
+          await this.reconcileHidden(entry, r);
         }
         // ---- pages
         const docs = this.pageDocs(r);
@@ -281,8 +287,12 @@ export class JournalSync {
             }
             continue;
           }
+          // a document hidden in LK (GM-only) becomes a page players can't see, whatever the entry allows
+          let docHidden = false;
+          try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = false; }
           const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
             name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+            ...(docHidden ? { ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE } } : {}),
             flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString("") } },
           }], syncOpt());
           idx.pages.set(d.id, page);
@@ -340,6 +350,25 @@ export class JournalSync {
   }
 
   /**
+   * Follow LK's hidden flag: hiding a page in LK takes away the player access the import gave
+   * (the entry's default ownership); un-hiding gives back the configured import access.
+   */
+  async reconcileHidden(entry, r) {
+    const was = flag(entry, "hidden");
+    const now = !!r.isHidden;
+    if (was === now) return;
+    const update = { [`flags.${MODULE_ID}.hidden`]: now };
+    const NONE = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
+    if (now && (entry.ownership?.default ?? NONE) > NONE) {
+      update["ownership.default"] = NONE;
+      this.E.log(`"${entry.name}" was hidden in LegendKeeper; removed player access`);
+    } else if (!now && was === true) {
+      update["ownership.default"] = Number(get(S.playerOwnership) ?? 0);
+    }
+    await entry.update(update, syncOpt());
+  }
+
+  /**
    * LK parent for a Foundry entry/folder, based on where it sits. Creates the LK resource of an
    * unlinked parent folder on the way. Returns null for the LK root (or the configured root id).
    */
@@ -365,9 +394,10 @@ export class JournalSync {
     const gone = rid => !scope.inScope.has(rid);
     for (const [rid, entry] of idx.entries) {
       if (!gone(rid)) continue;
+      if (!this.inFoundryScope(entry)) { delete known[rid]; continue; } // excluded: leave it alone
       this.E.log(`"${entry.name}" was deleted in (or moved out of) LegendKeeper`);
       delete known[rid];
-      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); continue; }
+      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); continue; }
       if (action === "delete") { await entry.delete(syncOpt()); continue; }
       const archive = await this.archiveFolder();
       await entry.update({ folder: archive.id, [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
@@ -439,7 +469,7 @@ export class JournalSync {
   // ------------------------------------------------------------ content
 
   async checkContent(budget, idx, ctx, skip = new Set()) {
-    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude"));
+    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
     const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash"));
     const rest = pages.filter(p => !dirty.includes(p))
@@ -452,7 +482,7 @@ export class JournalSync {
   async syncPage(page, { ctx } = {}) {
     const entry = page.parent;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
-    if (!rid || !did || page.type !== "text") return;
+    if (!rid || !did || page.type !== "text" || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
@@ -469,7 +499,7 @@ export class JournalSync {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
     }
-    if (lkChanged && !foundryChanged) return this.applyLk(page, lk, ctx);
+    if (lkChanged && !foundryChanged) return this.applyLk(page, lk, ctx, { expectHtml: html });
     if (foundryChanged && !lkChanged) return this.pushPage(page, { ctx, lkVersion: lk.version });
     // both changed
     return this.resolveConflict(page, lk, ctx);
@@ -481,15 +511,34 @@ export class JournalSync {
     return canonicalBlocks(blocks) === canonicalBlocks(cachedBlocks);
   }
 
-  async pullPage(page, { ctx, force = false } = {}) {
+  async pullPage(page, { ctx, force = false, expectHtml, pushed = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
+    expectHtml ??= page.text?.content ?? "";
     const lk = await this.client.getBlocks(rid, did);
     this.checked.set(did, Date.now());
-    if (force || lk.version !== flag(page, "version")) await this.applyLk(page, lk, ctx ?? this.converterContext());
+    if (force || lk.version !== flag(page, "version")) await this.applyLk(page, lk, ctx ?? this.converterContext(), { expectHtml, pushed });
   }
 
-  async applyLk(page, lk, ctx) {
+  /**
+   * Write LK content into a page. `expectHtml` is the page HTML the caller based its work on: if
+   * the page was edited since (e.g. while a push was in flight), the newer Foundry text is kept.
+   * After our own push (`pushed`), LK's version and block ids are recorded and the newer text is
+   * pushed next; after a pull, nothing is recorded, so the next check sees both sides changed.
+   */
+  async applyLk(page, lk, ctx, { expectHtml, pushed = false } = {}) {
+    if (expectHtml !== undefined && (page.text?.content ?? "") !== expectHtml) {
+      if (pushed) {
+        await page.update({
+          [`flags.${MODULE_ID}.version`]: lk.version,
+          [`flags.${MODULE_ID}.blocks`]: lk.blocks,
+          [`flags.${MODULE_ID}.hash`]: hashString(expectHtml),
+        }, syncOpt());
+        this.E.debounce(`page:${page.uuid}`, 500, `push "${page.parent.name} / ${page.name}"`, () => this.pushPage(page));
+      }
+      this.E.log(`"${page.parent.name} / ${page.name}" was edited in Foundry meanwhile; kept the Foundry text`);
+      return;
+    }
     const html = blocksToHtml(lk.blocks, ctx);
     await page.update({
       "text.content": html,
@@ -515,6 +564,7 @@ export class JournalSync {
 
   async pushPage(page, { ctx, lkVersion } = {}) {
     const entry = page.parent;
+    if (flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid) return this.pushEntryCreate(entry);
     if (!did) return this.pushPageCreate(page);
@@ -538,7 +588,7 @@ export class JournalSync {
     }
     // LK assigns ids to new blocks: write them back so the next round-trip keeps them
     const lk = res?.blocks ? res : await this.client.getBlocks(rid, did);
-    await this.applyLk(page, lk, ctx);
+    await this.applyLk(page, lk, ctx, { expectHtml: html, pushed: true });
     this.E.log(`pushed "${entry.name}${entry.pages.size > 1 ? " / " + page.name : ""}" to LegendKeeper`);
   }
 
@@ -552,12 +602,13 @@ export class JournalSync {
     }
     // keep the Foundry text as an excluded copy, then take LK's version
     const stamp = new Date().toLocaleString();
+    const mine = page.text?.content ?? "";
     await entry.createEmbeddedDocuments("JournalEntryPage", [{
       name: `${page.name} (Foundry copy ${stamp})`, type: "text",
-      text: { content: page.text?.content ?? "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+      text: { content: mine, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
       flags: { [MODULE_ID]: { exclude: true } },
     }], syncOpt());
-    await this.applyLk(page, lk, ctx);
+    await this.applyLk(page, lk, ctx, { expectHtml: mine });
   }
 
   // ------------------------------------------------------------ Foundry -> LK pushes
@@ -597,7 +648,11 @@ export class JournalSync {
     const pages = entry.pages.contents.filter(p => p.type === "text" && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
     const first = pages.slice(0, 5);
     const documents = [];
-    for (const p of first) documents.push({ type: "page", name: p.name.slice(0, 500) || "Main", blocks: await this.pageBlocks(p, ctx) });
+    const snapshots = new Map();
+    for (const p of first) {
+      snapshots.set(p.id, p.text?.content ?? "");
+      documents.push({ type: "page", name: p.name.slice(0, 500) || "Main", blocks: await this.pageBlocks(p, ctx) });
+    }
     const r = await this.createResourceIdempotent({
       id, name: entry.name, ...(parentId ? { parentId } : {}),
       ...(get(S.createHidden) ? { isHidden: true } : {}),
@@ -612,7 +667,7 @@ export class JournalSync {
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
     for (let i = 0; i < first.length && i < docs.length; i++) {
       await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name }, syncOpt());
-      await this.pullPage(first[i], { ctx: this.converterContext(), force: true });
+      await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
     }
     for (const p of pages.slice(5)) await this.pushPageCreate(p);
     this.E.log(`created LegendKeeper page "${entry.name}"`);
@@ -637,9 +692,10 @@ export class JournalSync {
       docId = d.id;
     }
     await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null }, syncOpt());
+    const html = page.text?.content ?? "";
     const blocks = await this.pageBlocks(page, ctx);
     const res = await this.client.putBlocks(rid, docId, blocks);
-    await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx);
+    await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx, { expectHtml: html, pushed: true });
   }
 
   async pushPageMeta(page) {
@@ -665,7 +721,8 @@ export class JournalSync {
       if (!this.inFoundryScope(doc)) return;
       return doc.documentName === "Folder" ? this.pushFolderCreate(doc) : this.pushEntryCreate(doc);
     }
-    if (!this.inFoundryScope(doc) && !flag(doc, "exclude")) {
+    if (flag(doc, "exclude")) return;
+    if (!this.inFoundryScope(doc)) {
       // moved out of the synced folder: unlink (keeps the LK page)
       await doc.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
       delete this.E.state.known[rid];
