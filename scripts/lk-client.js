@@ -165,6 +165,15 @@ export class LKClient {
   updateFeature(resourceId, docId, featureId, params) { return this.patch(this.p(`/resources/${resourceId}/docs/${docId}/features/${featureId}`), params); }
   deleteFeature(resourceId, docId, featureId) { return this.del(this.p(`/resources/${resourceId}/docs/${docId}/features/${featureId}`)); }
 
+  // ---- timelines (documents of type `time`)
+  listLanes(resourceId, docId) { return this.get(this.p(`/resources/${resourceId}/docs/${docId}/lanes`)).then(r => r.data); }
+  createLane(resourceId, docId, params) { return this.post(this.p(`/resources/${resourceId}/docs/${docId}/lanes`), params); }
+  createEvent(resourceId, docId, params, idempotencyKey) {
+    return this.post(this.p(`/resources/${resourceId}/docs/${docId}/events`), params, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
+  }
+  getEvent(resourceId, docId, eventId) { return this.get(this.p(`/resources/${resourceId}/docs/${docId}/events/${eventId}`)); }
+  deleteEvent(resourceId, docId, eventId) { return this.del(this.p(`/resources/${resourceId}/docs/${docId}/events/${eventId}`)); }
+
   // ---- assets
   /**
    * Upload an image Blob and create an image asset. Returns the Asset ({id, url, width, height}).

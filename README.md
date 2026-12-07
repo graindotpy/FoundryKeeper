@@ -8,6 +8,8 @@ A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](http
 
 - **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
 
+- **Log timeline events from play.** Type `/lkevent The mill burned down` in chat (or use "Log timeline event" on a journal entry, scene or chat message) and the event lands on a LegendKeeper timeline, dated with the in-game date and linked to the page or scene. See [Timeline events](#timeline-events).
+
 ## How it works
 
 ```
@@ -31,7 +33,7 @@ Foundry (GM's browser)                                    LegendKeeper
 | Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
 | Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
 | Hidden document | Page with no player access (follows later hide/un-hide too) |
-| Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
+| Map, board, timeline documents | Not synced (use "Open in LegendKeeper"); timeline events can be added from Foundry |
 | Map pin linked to a page | Map note linked to that page's entry |
 
 Foundry allows folders four deep; deeper LegendKeeper pages go into the deepest folder.
@@ -67,6 +69,18 @@ The settings window has two buttons that copy everything in scope one way, wheth
 From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundrykeeper.importFromLegendKeeper()`, each taking `{ journals, maps }` to limit what's copied.
 
 Switching the world to a different LegendKeeper project unlinks everything first (after a confirmation); nothing is deleted on either side, and the next sync links the world to the new project as on a first sync.
+
+### Timeline events
+
+GMs can add events to a LegendKeeper timeline while playing:
+
+- **Chat:** `/lkevent <what happened>` logs it straight away, linked to the scene you're viewing if that scene is on LegendKeeper. `/lkevent` on its own opens the dialog.
+- **Dialog:** "Log timeline event" in the header of a journal entry and in the right-click menu of journal entries, scenes and chat messages (a chat message fills in the event name). Pick the timeline and lane, what the event links to, the precision (year, month, day or time) and whether it's hidden from LegendKeeper members who aren't admins. "New timeline page…" creates a page with a timeline (under the LegendKeeper root, if you set one) and a "From Foundry" lane.
+- **Console/macros:** `game.foundrykeeper.logEvent({ name, link, date, precision, hidden })`, where `link` is a synced journal entry or scene.
+
+The date is the in-game date: from the linked LegendKeeper calendar when calendar sync is on (exact, as minutes on the calendar), otherwise Foundry's own calendar date as text (e.g. "Hammer 5, 1492"), which LegendKeeper reads with the timeline's calendar. You can type any other date in the dialog. The last timeline and lane used are remembered for the next event.
+
+Each logged event posts a GM-only chat card with a link to the timeline and a "Remove from timeline" button. A GM whose browser has no API key can still log events: the sync leader's browser makes the call.
 
 ### Settings (Configure Settings → FoundryKeeper)
 

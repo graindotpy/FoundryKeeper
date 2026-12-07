@@ -5,6 +5,7 @@
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { registerTimelineControls, logEvent, LogEventDialog, onSocket as onTimelineSocket } from "./timeline.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
@@ -17,6 +18,7 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerTimelineControls();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
@@ -30,6 +32,13 @@ function init() {
     importToLegendKeeper(options) { return engine.bulkCopy("toLk", options); },
     /** One-off copy of everything in scope from LegendKeeper to Foundry (pages, and maps as scenes). */
     importFromLegendKeeper(options) { return engine.bulkCopy("fromLk", options); },
+    /**
+     * Add an event to a LegendKeeper timeline, dated by the in-game calendar.
+     * e.g. game.foundrykeeper.logEvent({ name: "The mill burned", link: game.journal.getName("Millbrook") })
+     */
+    logEvent,
+    /** Open the Log timeline event dialog. */
+    openLogEvent(prefill) { return new LogEventDialog(prefill).render(true); },
     /** Pull/push one journal entry straight away. */
     syncEntry(entry) {
       if (!engine.running) return this.syncNow();
@@ -46,6 +55,7 @@ async function ready() {
   engine.registerHooks();
   game.socket.on(SOCKET, msg => {
     if (msg?.type === "syncNow" && engine.running) engine.syncNow();
+    else onTimelineSocket(msg);
   });
   await engine.refresh();
   if (game.user.isGM && !engine.isConfigured() && !game.user.getFlag(MODULE_ID, "welcomed")) {

@@ -22,6 +22,7 @@ export const S = {
   conflictPolicy: "conflictPolicy",
   state: "state",
   relayUrl: "relayUrl",
+  timeline: "timeline",
 };
 
 const L = key => `FOUNDRYKEEPER.Settings.${key}`;
@@ -38,6 +39,8 @@ export function registerSettings(onChange) {
   reg(S.syncFolderId, { scope: "world", config: false, type: String, default: "", onChange });
   reg(S.mapsParentId, { scope: "world", config: false, type: String, default: "" });
   reg(S.relayUrl, { scope: "world", config: false, type: String, default: "", onChange });
+  // last timeline + lane used by "Log timeline event": { resourceId, documentId, laneId }
+  reg(S.timeline, { scope: "world", config: false, type: Object, default: {} });
   reg(S.state, { scope: "world", config: false, type: Object, default: {} });
 
   reg(S.pollSeconds, { scope: "world", config: true, type: Number, default: 30, range: { min: 10, max: 600, step: 5 }, onChange });
