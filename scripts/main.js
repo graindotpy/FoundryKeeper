@@ -4,6 +4,8 @@
  */
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
+import { registerCalendarSettings, calendarApi } from "./calendar-sync.js";
+import { registerCalendarMenu, openCalendarConfig } from "./calendar-ui.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
 import { registerTimelineControls, logEvent, LogEventDialog, onSocket as onTimelineSocket } from "./timeline.js";
 
@@ -15,13 +17,24 @@ const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeou
 function init() {
   engine = new SyncEngine();
   registerSettings(refreshSoon);
+  registerCalendarSettings();
   registerMenu();
+  registerCalendarMenu();
   registerDirectoryButton();
   registerDocumentControls();
   registerTimelineControls();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
+    /** In-game dates in LegendKeeper's calendar (see scripts/calendar-sync.js). */
+    calendar: Object.defineProperties(calendarApi, {
+      /** Link the world to an LK timeline { resourceId, documentId } (null unlinks). GM with an API key. */
+      link: { value: timeline => engine.calendar.link(timeline, engine.client ?? engine.makeClient()) },
+      /** Timelines in the linked LK project. */
+      listTimelines: { value: () => engine.calendar.listTimelines(engine.client ?? engine.makeClient()) },
+      /** Open the calendar settings window. */
+      configure: { value: () => openCalendarConfig() },
+    }),
     /** Run a full sync now (on whichever GM client is the sync leader). */
     syncNow() {
       if (engine.running) return engine.syncNow();
