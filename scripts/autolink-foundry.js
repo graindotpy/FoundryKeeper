@@ -112,6 +112,20 @@ export class AutoLinker {
     return this.resources;
   }
 
+  /**
+   * The freshest resource list available without waiting: the sync's own list (replaced every
+   * poll) on the sync leader, else the cache, refreshed in the background once it is stale.
+   */
+  currentResources() {
+    const projectId = get(S.projectId);
+    const synced = this.E.journals?.resources;
+    if (synced?.size && this.E.running && this.E.state?.projectId === projectId) return synced;
+    if (game.user.isGM && this.E.isConfigured() && (this.projectId !== projectId || Date.now() - this.fetchedAt > CACHE_MS) && !this._refreshing) {
+      this._refreshing = this.refresh().catch(() => {}).finally(() => { this._refreshing = null; });
+    }
+    return (this.projectId === projectId && this.resources) || new Map();
+  }
+
   /** An LK client for the configured project (the engine's, unless it belongs to another project). */
   client() {
     const c = this.E.client;
@@ -134,7 +148,7 @@ export class AutoLinker {
    * @param {User[]} [opts.audience]  only entries all of these users can see (chat)
    */
   foundryTargets({ audience = null } = {}) {
-    const resources = (this.projectId === get(S.projectId) && this.resources) || new Map();
+    const resources = this.currentResources();
     const targets = [];
     const linked = new Set();
     for (const entry of game.journal) {
