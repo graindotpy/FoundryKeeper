@@ -302,7 +302,10 @@ export class SyncEngine {
   async bulkCopy(direction, { journals = true, maps = true } = {}) {
     if (!game.user.isGM) throw new Error("only a GM can run a bulk copy");
     if (!this.isConfigured()) throw new Error("connect a LegendKeeper project first");
-    if (!this.client) this.client = this.makeClient();
+    // always run against the current settings (they may have changed since the client was made)
+    const stats = this.client?.stats;
+    this.client = this.makeClient();
+    if (stats) this.client.stats = stats;
     if (!this.running) this.state = foundry.utils.deepClone(get(S.state) ?? {});
     return this.enqueue(`copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"}`, async () => {
       await this.ensureProject();

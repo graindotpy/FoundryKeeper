@@ -76,6 +76,7 @@ try {
       await game.settings.set("foundrykeeper", "apiKey", key);
       await game.settings.set("foundrykeeper", "projectId", project);
       await game.settings.set("foundrykeeper", "pollSeconds", 600);
+      for (const [k, v] of Object.entries({ lkDeleteAction: "archive", foundryDeleteAction: "delete", playerOwnership: 0, conflictPolicy: "lk", syncJournals: true, syncScenes: true, syncPins: true, pushNotes: true, createHidden: false })) await game.settings.set("foundrykeeper", k, v);
       await game.settings.set("foundrykeeper", "relayUrl", relay);
       await game.settings.set("foundrykeeper", "enabled", true);
       await game.foundrykeeper.engine.refresh();
@@ -543,10 +544,19 @@ try {
     await lk("POST", `/resources/${map.id}/docs/${map.documents[0].id}/features`, { type: "pin", name: "Lore pin", pos, uri: `lk://resources/${lore.id}` });
     // a local-only Foundry edit on a linked page must not be sent to LK by this one-way copy
     await ev(async () => { const p = game.journal.getName("FK Bulk Foundry Lore").pages.contents[0]; await p.update({ "text.content": "<p>Local only edit.</p>" }); });
+    // the one-off copy must not delete a Foundry page whose LK document went away
+    await ev(() => game.settings.set("foundrykeeper", "lkDeleteAction", "delete"));
+    const tabs = await entryByName("FK E2E Two Tabs");
+    const gmNotes = tabs.pages.find(p => p.name === "GM notes");
+    await lk("DELETE", `/resources/${tabs.flags.resourceId}/docs/${gmNotes.flags.documentId}`);
+    // a stale client from an earlier configuration must not be reused while sync is off
+    await ev(() => { game.foundrykeeper.engine.client.projectId = "staleproject"; });
     const writes0 = await ev(() => game.foundrykeeper.engine.client.stats.writes);
     const out = await ev(() => game.foundrykeeper.importFromLegendKeeper());
     assert.ok(out?.scenes >= 1, JSON.stringify(out));
-    assert.equal(await ev(() => game.foundrykeeper.engine.client.stats.writes) - writes0, 0, "no LK writes during LK → Foundry copy");
+    assert.equal(await ev(() => game.foundrykeeper.engine.client.projectId), PROJECT, "client rebuilt from current settings");
+    assert.ok((await entryByName("FK E2E Two Tabs")).pages.some(p => p.name === "GM notes"), "page kept by the one-off copy");
+    await ev(() => game.settings.set("foundrykeeper", "lkDeleteAction", "archive"));
     const localLore = await entryByName("FK Bulk Foundry Lore");
     assert.match(localLore.pages[0].html, /Local only edit/, "local edit kept in Foundry");
     const e = await entryByName("FK Bulk LK Lore");

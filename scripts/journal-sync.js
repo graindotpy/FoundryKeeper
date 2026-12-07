@@ -334,7 +334,7 @@ export class JournalSync {
         // pages whose LK document is gone
         for (const p of entry.pages) {
           const did = flag(p, "documentId");
-          if (did && !docIds.has(did)) {
+          if (did && !docIds.has(did) && !this.E.pullOnly) { // the one-off copy never deletes
             this.E.log(`LK document of page "${p.name}" in "${entry.name}" was deleted`);
             await this.onLkDeletedPage(p);
           }
@@ -582,7 +582,9 @@ export class JournalSync {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     expectHtml ??= page.text?.content ?? "";
-    const lk = await this.client.getBlocks(rid, did);
+    let lk;
+    try { lk = await this.client.getBlocks(rid, did); }
+    catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; } // gone in LK: the structure pass decides
     this.checked.set(did, Date.now());
     if (force || lk.version !== flag(page, "version")) await this.applyLk(page, lk, ctx ?? this.converterContext(), { expectHtml, pushed });
   }
