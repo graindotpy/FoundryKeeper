@@ -160,7 +160,8 @@ export class MapSync {
               mapImage: { width: mi.width, height: mi.height, bounds: mi.bounds, url: mi.url },
             } },
           }, syncOpt());
-          await this.syncPins(scene);
+          this.E.pullOnly = true;
+          try { await this.syncPins(scene); } finally { this.E.pullOnly = false; }
           created++;
           this.E.log(`imported LK map "${name}" as a scene`);
         } catch (err) {
@@ -258,7 +259,7 @@ export class MapSync {
         if (lkMoved) {
           const d = this.noteData(f, scene, idx);
           toUpdate.push({ _id: note.id, x: d.x, y: d.y, [`flags.${MODULE_ID}.pos`]: f.pos });
-        } else if (fMoved && get(S.pushNotes)) {
+        } else if (fMoved && get(S.pushNotes) && !this.E.pullOnly) {
           const nid = await this.moveFeature(resourceId, documentId, f, notePos);
           toUpdate.push({ _id: note.id, [`flags.${MODULE_ID}.pos`]: notePos, [`flags.${MODULE_ID}.featureId`]: nid });
           if (nid !== f.id) continue;
@@ -277,7 +278,7 @@ export class MapSync {
       for (const [fid, note] of byFeature) if (!live.has(fid)) toDelete.push(note.id);
     }
 
-    if (get(S.pushNotes)) {
+    if (get(S.pushNotes) && !this.E.pullOnly) {
       for (const note of notes) {
         if (flag(note, "featureId") || flag(note, "exclude")) continue;
         await this.pushNoteCreate(note, scene);

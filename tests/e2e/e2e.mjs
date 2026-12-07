@@ -370,6 +370,22 @@ try {
     await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 0));
   });
 
+
+  await step("doc-hidden: hiding one document of a visible LK page hides that Foundry page", async () => {
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 2));
+    const r = await lk("POST", "/resources", { name: "FK E2E Two Tabs", documents: [
+      { type: "page", name: "Public", blocks: [{ kind: "paragraph", content: [{ text: "Everyone." }] }] },
+      { type: "page", name: "GM notes", blocks: [{ kind: "paragraph", content: [{ text: "Secret plans." }] }] }] });
+    await syncNow();
+    const pages = () => ev(() => game.journal.getName("FK E2E Two Tabs").pages.map(p => [p.name, p.ownership.default]));
+    assert.deepEqual(Object.fromEntries(await pages())["GM notes"], -1, "inherits the entry's access");
+    await lk("PATCH", `/resources/${r.id}/docs/${r.documents[1].id}`, { isHidden: true });
+    await syncNow();
+    assert.equal(Object.fromEntries(await pages())["GM notes"], 0);
+    assert.equal(Object.fromEntries(await pages())["Public"], -1);
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 0));
+  });
+
   await step("exclude: an excluded entry stops syncing both ways", async () => {
     const e = await entryByName("FK E2E Rumour");
     await ev(() => game.journal.getName("FK E2E Rumour").setFlag("foundrykeeper", "exclude", true));
@@ -443,8 +459,14 @@ try {
     const [[s0, w0], [n0, e0]] = doc.mapImage.bounds;
     const pos = [n0 - 100 * (n0 - s0) / doc.mapImage.height, w0 + 300 * (e0 - w0) / doc.mapImage.width];
     await lk("POST", `/resources/${map.id}/docs/${map.documents[0].id}/features`, { type: "pin", name: "Lore pin", pos, uri: `lk://resources/${lore.id}` });
+    // a local-only Foundry edit on a linked page must not be sent to LK by this one-way copy
+    await ev(async () => { const p = game.journal.getName("FK Bulk Foundry Lore").pages.contents[0]; await p.update({ "text.content": "<p>Local only edit.</p>" }); });
+    const writes0 = await ev(() => game.foundrykeeper.engine.client.stats.writes);
     const out = await ev(() => game.foundrykeeper.importFromLegendKeeper());
     assert.ok(out?.scenes >= 1, JSON.stringify(out));
+    assert.equal(await ev(() => game.foundrykeeper.engine.client.stats.writes) - writes0, 0, "no LK writes during LK → Foundry copy");
+    const localLore = await entryByName("FK Bulk Foundry Lore");
+    assert.match(localLore.pages[0].html, /Local only edit/, "local edit kept in Foundry");
     const e = await entryByName("FK Bulk LK Lore");
     assert.match(e.pages[0].html, /LK-born lore/);
     const sc = await ev(() => { const s = game.scenes.getName("FK Bulk LK Map"); return s && { src: s.background.src, w: s.width, h: s.height,
@@ -458,6 +480,19 @@ try {
     // nothing new went back to LK as a duplicate map
     const all = await lkList();
     assert.equal(all.filter(r => r.name === "FK Bulk LK Map").length, 1);
+  });
+
+  await step("project: links are adopted when unrecorded, and cleared (not deleted) on a project switch", async () => {
+    const before = await ev(() => ({ n: game.journal.size, links: game.foundrykeeper.engine.constructor.countLinks() }));
+    assert.ok(before.links > 0);
+    // unrecorded project, links belong to the configured one: adopt them
+    await ev(async () => { const E = game.foundrykeeper.engine; E.state.projectId = undefined; await E.ensureProject(); });
+    assert.equal(await ev(() => game.foundrykeeper.engine.constructor.countLinks()), before.links);
+    // links recorded for another project: unlink everything, delete nothing
+    await ev(async () => { const E = game.foundrykeeper.engine; E.state.projectId = "someotherproject"; await E.ensureProject(); });
+    const after = await ev(() => ({ n: game.journal.size, links: game.foundrykeeper.engine.constructor.countLinks(), archived: game.folders.getName("LegendKeeper (deleted)")?.contents.length ?? 0 }));
+    assert.equal(after.links, 0);
+    assert.equal(after.n, before.n);
   });
 } finally {
   console.log("\nResults:");

@@ -30,7 +30,7 @@ Foundry (GM's browser)                                    LegendKeeper
 | Page document (type `page`) | Text page of that entry |
 | Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
 | Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
-| Hidden document | Page with no player access |
+| Hidden document | Page with no player access (follows later hide/un-hide too) |
 | Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
 | Map pin linked to a page | Map note linked to that page's entry |
 
@@ -59,12 +59,14 @@ The first sync imports every LegendKeeper page in scope and uploads every Foundr
 
 ### One-off copies
 
-The settings window has two buttons that copy everything in scope one way, whether or not ongoing sync is enabled. Items already linked aren't duplicated, and nothing is deleted.
+The settings window has two buttons that copy everything in scope one way, whether or not ongoing sync is enabled. Items already linked aren't duplicated, nothing is deleted, and each copy only writes to its destination: LegendKeeper → Foundry never sends anything to LegendKeeper (Foundry edits on linked pages are kept and pushed later by ongoing sync).
 
 - **Foundry → LegendKeeper**: a LegendKeeper page for every unlinked journal entry and folder (keeping the folder tree), a map for every scene with an image background, and a pin for every map note on those scenes. Use it to seed a new LegendKeeper project from an existing world.
 - **LegendKeeper → Foundry**: a journal entry for every unlinked page (and the latest content for linked ones), and a new scene for every LegendKeeper map, with the map image saved under `worlds/<world>/foundrykeeper/` and its pins as notes. Those scenes stay linked to their LegendKeeper maps afterwards, like scenes made in Foundry. Downloading map images needs the relay (LegendKeeper's image host sends no CORS headers); tiled legacy maps without a single image are skipped.
 
 From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundrykeeper.importFromLegendKeeper()`, each taking `{ journals, maps }` to limit what's copied.
+
+Switching the world to a different LegendKeeper project unlinks everything first (after a confirmation); nothing is deleted on either side, and the next sync links the world to the new project as on a first sync.
 
 ### Settings (Configure Settings → FoundryKeeper)
 
@@ -98,7 +100,7 @@ npm test                  # converter + coordinate unit tests (node:test, linked
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (29 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages, exclusions). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (31 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 Code map:
 

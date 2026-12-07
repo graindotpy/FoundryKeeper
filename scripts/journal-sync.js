@@ -115,6 +115,7 @@ export class JournalSync {
 
   /** One full reconcile cycle. `contentBudget` = how many page versions to check this cycle. */
   async reconcile({ contentBudget = 15, initial = false } = {}) {
+    this.docCache?.clear();
     const all = await this.client.listAllResources();
     this.resources = new Map(all.map(r => [r.id, r]));
     const scope = this.computeScope(all);
@@ -159,21 +160,27 @@ export class JournalSync {
     this.resources = new Map(all.map(r => [r.id, r]));
     const scope = this.computeScope(all);
     this.E.state.known ??= {};
+    this.docCache?.clear();
     // re-import pages that were deleted in Foundry earlier rather than treating them as deletions
     for (const rid of scope.inScope.keys()) delete this.E.state.known[rid];
-    await this.applyStructure(scope);
+    this.E.pullOnly = true;
+    try { await this.applyStructure(scope); }
+    finally { this.E.pullOnly = false; }
     const idx = this.index();
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
-      if (flag(page, "exclude") || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
+      if (flag(page, "exclude") || !this.inFoundryScope(page.parent) || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
+      await this.reconcileDocHidden(page);
       const f = flags(page);
-      if (f.version && hashString(page.text?.content ?? "") === f.hash) {
-        await this.pullPage(page, { ctx });           // unchanged in Foundry: take LK's latest
-      } else if (!f.version) {
-        await this.pullPage(page, { ctx, force: true }); // new page
-      } else {
-        await this.syncPage(page, { ctx });           // edited in Foundry: the conflict policy decides
-      }
+      const html = page.text?.content ?? "";
+      if (!f.version) { await this.pullPage(page, { ctx, force: true }); continue; } // new page
+      const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
+      if (!foundryChanged) { await this.pullPage(page, { ctx }); continue; }       // take LK's latest
+      // Edited in Foundry. This copy never writes to LK: unchanged in LK -> keep the Foundry text
+      // (ongoing sync pushes it later); changed in LK too -> LK wins only under the LK-wins policy,
+      // with the Foundry text kept as a copy page.
+      const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
+      if (lk.version !== f.version && get(S.conflictPolicy) === "lk") await this.resolveConflict(page, lk, ctx);
     }
     await this.E.saveState();
     return { scope, entries: idx.entries.size };
@@ -293,7 +300,7 @@ export class JournalSync {
           const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
             name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
             ...(docHidden ? { ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE } } : {}),
-            flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString("") } },
+            flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString(""), docHidden } },
           }], syncOpt());
           idx.pages.set(d.id, page);
           createdPages.push(page);
@@ -321,7 +328,7 @@ export class JournalSync {
       if (!fRenamed || get(S.conflictPolicy) === "lk") update.name = r.name;
     }
     if (lkRenamed || update.name) update[`flags.${MODULE_ID}.name`] = r.name;
-    if (!lkRenamed && fRenamed && doc.name !== r.name && this.E.canPatch("renaming LegendKeeper pages")) {
+    if (!lkRenamed && fRenamed && doc.name !== r.name && !this.E.pullOnly && this.E.canPatch("renaming LegendKeeper pages")) {
       // renamed in Foundry while we were away
       await this.client.updateResource(r.id, { name: doc.name });
       r.name = doc.name;
@@ -333,7 +340,7 @@ export class JournalSync {
     if (lkMoved) {
       update[`flags.${MODULE_ID}.parentId`] = r.parentId ?? null;
       if (curFolderId !== wantFolderId) update.folder = wantFolderId;
-    } else if (curFolderId !== wantFolderId) {
+    } else if (curFolderId !== wantFolderId && !this.E.pullOnly) {
       const lkParent = await this.parentResourceFor(doc);
       if (lkParent === undefined || lkParent === (r.parentId ?? null) || lkParent === r.id) {
         // LK placement unchanged: the Foundry folder just needs to follow (e.g. it became a container)
@@ -347,6 +354,36 @@ export class JournalSync {
       }
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
+  }
+
+  /**
+   * Follow a document's own hidden flag in LK (a GM-only tab of an otherwise visible page): hidden
+   * -> the page gets no player access; visible again -> the page inherits the entry's access.
+   * LK only reports this on the full resource, which is fetched at most once a minute per resource.
+   */
+  async reconcileDocHidden(page) {
+    const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
+    if (!rid || !did) return;
+    this.docCache ??= new Map();
+    let c = this.docCache.get(rid);
+    if (!c || Date.now() - c.t > 60000) {
+      try { c = { t: Date.now(), docs: (await this.client.getResource(rid)).documents ?? [] }; }
+      catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
+      this.docCache.set(rid, c);
+    }
+    const d = c.docs.find(x => x.id === did);
+    if (!d) return;
+    const now = !!d.isHidden, was = flag(page, "docHidden");
+    if (now === !!was && was !== undefined) return;
+    const L = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+    const update = { [`flags.${MODULE_ID}.docHidden`]: now };
+    if (now && (page.ownership?.default ?? L.INHERIT) !== L.NONE) {
+      update["ownership.default"] = L.NONE;
+      this.E.log(`"${page.parent.name} / ${page.name}" was hidden in LegendKeeper; removed player access`);
+    } else if (!now && was === true) {
+      update["ownership.default"] = L.INHERIT;
+    }
+    await page.update(update, syncOpt());
   }
 
   /**
@@ -484,6 +521,8 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did || page.type !== "text" || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
+    // visibility first, so newly hidden text is never shown to players
+    await this.reconcileDocHidden(page);
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) {

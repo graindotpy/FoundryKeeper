@@ -180,8 +180,16 @@ export class FoundryKeeperConfig extends ApplicationV2 {
     const key = String(d.apiKey ?? "").trim();
     if (key !== game.settings.get(MODULE_ID, S.apiKey)) await game.settings.set(MODULE_ID, S.apiKey, key);
     if ((d.projectId ?? "") !== get(S.projectId)) {
+      const links = game.foundrykeeper.engine.constructor.countLinks();
+      if (get(S.projectId) && links) {
+        const ok = await foundry.applications.api.DialogV2.confirm({
+          window: { title: "Switch LegendKeeper project?" },
+          content: `<p>${links} journal entries, pages, folders, scenes and notes are linked to the current project. Switching unlinks them all (nothing is deleted on either side); the next sync then links this world to the new project, importing and uploading as on a first sync.</p>`,
+        });
+        if (!ok) { this.message = "Project not changed."; return this.render(); }
+      }
+      // the sync leader unlinks the old project's links before its next sync (engine.ensureProject)
       await set(S.projectId, d.projectId ?? "");
-      await set(S.state, {}); // a different project: forget what we knew
     }
     if (String(d.relayUrl ?? "").trim() !== get(S.relayUrl)) await set(S.relayUrl, String(d.relayUrl ?? "").trim());
     if ((d.lkRootId ?? "") !== get(S.lkRootId)) await set(S.lkRootId, d.lkRootId ?? "");

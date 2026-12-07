@@ -84,7 +84,11 @@ export class SyncEngine {
     const shouldRun = has && get(S.enabled) && !!get(S.projectId) && SyncEngine.leader()?.id === game.user.id;
     if (shouldRun && !this.running) this.start();
     else if (!shouldRun && this.running) this.stop();
-    else if (shouldRun) { this.client = this.makeClient(); this.reschedule(); }
+    else if (shouldRun) {
+      this.client = this.makeClient();
+      if ((this.state.projectId ?? null) !== get(S.projectId)) this.enqueue("switch project", () => this.cycle({ initial: true }));
+      this.reschedule();
+    }
     this.emit();
   }
 
@@ -106,8 +110,6 @@ export class SyncEngine {
   start() {
     this.client = this.makeClient();
     this.state = foundry.utils.deepClone(get(S.state) ?? {});
-    if (this.state.projectId && this.state.projectId !== get(S.projectId)) this.state = {};
-    this.state.projectId = get(S.projectId);
     this.running = true;
     this.log(`sync started (this client is the sync leader)`);
     this.enqueue("initial sync", () => this.cycle({ initial: true }));
@@ -163,6 +165,7 @@ export class SyncEngine {
   }
 
   async cycle({ initial = false } = {}) {
+    await this.ensureProject();
     if (get(S.syncJournals)) await this.journals.reconcile({ initial, contentBudget: initial ? 1e9 : 15 });
     if (get(S.syncScenes)) await this.maps.reconcileScenes();
     await this.maps.reconcilePins(initial ? 1e9 : 3);
@@ -213,6 +216,69 @@ export class SyncEngine {
     return this.state.assets[src];
   }
 
+  /**
+   * The links in this world (flags) belong to the project recorded in `state.projectId`. When the
+   * configured project differs, every link is removed first, so the new project's sync never reads
+   * old ids as deletions. Entries, scenes and notes stay; the next sync links them afresh.
+   */
+  async ensureProject() {
+    const current = get(S.projectId);
+    const linkedTo = this.state.projectId ?? null;
+    if (linkedTo === current) return;
+    if (!linkedTo && SyncEngine.countLinks() > 0) {
+      // no record of the project (e.g. the state setting was reset): adopt the links if they
+      // belong to the configured project rather than unlinking and re-uploading everything
+      const sample = [...game.journal, ...game.scenes].map(d => d.flags?.[MODULE_ID]?.resourceId).find(Boolean);
+      if (sample) {
+        try { await this.client.getResource(sample); this.state.projectId = current; await this.saveState(); return; }
+        catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
+      }
+    }
+    if (linkedTo || SyncEngine.countLinks() > 0) {
+      const n = await SyncEngine.resetLinks();
+      this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
+      await set(S.mapsParentId, "");
+    }
+    this.state = { projectId: current };
+    this.journals.docCache?.clear();
+    this._savedState = null;
+    await this.saveState();
+  }
+
+  static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden"];
+
+  static countLinks() {
+    const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
+    let n = game.journal.filter(linked).length + game.folders.filter(linked).length + game.scenes.filter(linked).length;
+    for (const e of game.journal) n += e.pages.filter(linked).length;
+    for (const sc of game.scenes) n += sc.notes.filter(linked).length;
+    return n;
+  }
+
+  /** Remove every LK link flag (keeps the user's "exclude" choices). Returns how many documents changed. */
+  static async resetLinks() {
+    const strip = d => {
+      const f = d.flags?.[MODULE_ID];
+      if (!f) return null;
+      const u = { _id: d.id };
+      let any = false;
+      for (const k of SyncEngine.LINK_KEYS) if (k in f) { u[`flags.${MODULE_ID}.-=${k}`] = null; any = true; }
+      return any ? u : null;
+    };
+    let n = 0;
+    const batch = async (cls, docs, opts = {}) => {
+      const ups = docs.map(strip).filter(Boolean);
+      if (ups.length) { await cls.updateDocuments(ups, { ...syncOpt(), ...opts }); n += ups.length; }
+    };
+    await batch(JournalEntry, game.journal.contents);
+    await batch(Folder, game.folders.filter(f => f.type === "JournalEntry"));
+    await batch(Scene, game.scenes.contents);
+    for (const e of game.journal) await batch(JournalEntryPage, e.pages.contents, { parent: e });
+    for (const sc of game.scenes) await batch(NoteDocument, sc.notes.contents, { parent: sc });
+    return n;
+  }
+
   /** Store a Blob in worlds/<world>/foundrykeeper/ and return its path. */
   async saveToWorld(blob, filename) {
     const FP = foundry.applications.apps.FilePicker.implementation;
@@ -235,12 +301,9 @@ export class SyncEngine {
     if (!game.user.isGM) throw new Error("only a GM can run a bulk copy");
     if (!this.isConfigured()) throw new Error("connect a LegendKeeper project first");
     if (!this.client) this.client = this.makeClient();
-    if (!this.running) {
-      this.state = foundry.utils.deepClone(get(S.state) ?? {});
-      if (this.state.projectId && this.state.projectId !== get(S.projectId)) this.state = {};
-      this.state.projectId = get(S.projectId);
-    }
+    if (!this.running) this.state = foundry.utils.deepClone(get(S.state) ?? {});
     return this.enqueue(`copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"}`, async () => {
+      await this.ensureProject();
       const out = {};
       this.log(`bulk copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"} started`);
       if (direction === "toLk") {
