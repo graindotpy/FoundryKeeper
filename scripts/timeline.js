@@ -12,7 +12,7 @@
 import { MODULE_ID, S, get, set, flag } from "./settings.js";
 import { LK_APP, newLkId } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
-import { parseChatCommand, findTimelines, resourceUri, buildEventParams, foundryDateText, DETAIL } from "./timeline-core.js";
+import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, DETAIL } from "./timeline-core.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 const NEW_TIMELINE = "__new__";
@@ -37,7 +37,8 @@ let _timelines = null;
 const ops = {
   async timelines({ fresh = false } = {}) {
     if (!fresh && _timelines && Date.now() - _timelines.t < CACHE_MS) return _timelines.list;
-    const list = findTimelines(await client().listAllResources());
+    // the calendar sync lists timelines too (with their calendar ids)
+    const list = await engine().calendar.listTimelines(client());
     _timelines = { t: Date.now(), list };
     return list;
   },
@@ -292,6 +293,7 @@ export class LogEventDialog extends ApplicationV2 {
       <div class="form-group"><label>Hidden</label>
         <div class="form-fields"><input type="checkbox" name="hidden"></div>
         <p class="hint">Hide the event from LegendKeeper members who aren't admins.</p></div>
+      ${calendarMismatch(date, this.timelines, this.sel) ? `<p class="hint fk-warn">This timeline uses a different calendar from the one linked to Foundry, so the date will show in that calendar.</p>` : ""}
       ${this.error ? `<p class="fk-error">${escapeHtml(this.error)}</p>` : ""}
       <footer class="form-footer"><button type="submit"${this.busy ? " disabled" : ""}><i class="fa-solid fa-timeline"></i> Log event</button></footer>`;
     const div = document.createElement("div");
@@ -342,6 +344,13 @@ export class LogEventDialog extends ApplicationV2 {
       this.render();
     }
   }
+}
+
+function calendarMismatch(date, timelines, sel) {
+  if (date.source !== "calendar") return false;
+  const t = (timelines ?? []).find(x => x.resourceId === sel.resourceId && x.documentId === sel.documentId);
+  const linked = game.foundrykeeper.calendar?.calendarId;
+  return !!(t && linked && (t.calendarId || "gregorian") !== linked);
 }
 
 // ------------------------------------------------------------------ hooks

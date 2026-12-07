@@ -14,19 +14,6 @@ export function parseChatCommand(text) {
   return { name: (m[1] ?? "").trim() };
 }
 
-/** Every timeline document in a resource list (from listAllResources), sorted by page name. */
-export function findTimelines(resources) {
-  const out = [];
-  for (const r of resources ?? []) {
-    for (const d of r.documents ?? []) {
-      if (d.type !== "time") continue;
-      const multi = (r.documents ?? []).filter(x => x.type === "time").length > 1;
-      out.push({ resourceId: r.id, documentId: d.id, name: multi && d.name ? `${r.name} › ${d.name}` : r.name });
-    }
-  }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
-}
-
 export const resourceUri = resourceId => (resourceId ? `lk://resources/${resourceId}` : undefined);
 
 /** Timeline precision: LK `detail` (1 year, 2 month, 3 day, 4 time). */
