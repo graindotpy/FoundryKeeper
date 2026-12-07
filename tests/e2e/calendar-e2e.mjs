@@ -3,7 +3,8 @@
  *
  * The tab is served this checkout's module scripts (Playwright route on /modules/foundrykeeper/),
  * so the shared module folder is never touched. Only the calendar part of the sync runs: the
- * test marks the engine as running without starting its poll timer or journal sync.
+ * test never saves the API key in the browser and disables leader election in its tab, then marks
+ * the engine as running without its poll timer, so no journal or map sync can run from it.
  * Everything it creates is named "calendar-sync test..." and removed at the end; the world time
  * and calendar settings are restored.
  *
@@ -79,7 +80,9 @@ async function login() {
 async function arm(relay = RELAY) {
   await ev(async ({ key, project, relay }) => {
     const E = game.foundrykeeper.engine;
-    if (game.settings.get("foundrykeeper", "apiKey") !== key) await game.settings.set("foundrykeeper", "apiKey", key);
+    // The key is NOT saved in the browser's settings: that would make this client a candidate sync leader
+    // and could start a full journal sync. The calendar part only needs this client object.
+    E.refresh = async () => {}; // and never let leader election start the full sync in this tab
     // the calendar sync only uses this client, so the world's own sync settings are left alone
     E.stop?.();
     E.client = new (E.makeClient().constructor)({ apiKey: key, projectId: project, relayUrl: relay || null });
