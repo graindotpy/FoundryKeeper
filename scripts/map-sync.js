@@ -88,7 +88,9 @@ export class MapSync {
       this.E.log(`created LegendKeeper map "${scene.name}"`);
     }
     if (scene.name !== flag(scene, "name") && this.E.canPatch("renaming LegendKeeper maps")) {
-      await this.client.updateResource(resourceId, { name: scene.name });
+      // a map imported from LK lives in a page that isn't ours: rename only its map document
+      if (flag(scene, "importedMap")) await this.client.updateDocument(resourceId, documentId, { name: scene.name.slice(0, 500) });
+      else await this.client.updateResource(resourceId, { name: scene.name });
       await scene.update({ [`flags.${MODULE_ID}.name`]: scene.name }, syncOpt());
     }
     if (scene.background.src !== flag(scene, "bgSrc") && this.E.canPatch("setting LegendKeeper map images")) {
@@ -104,9 +106,15 @@ export class MapSync {
   }
 
   async deleteScene(sceneData) {
-    const rid = sceneData?.flags?.[MODULE_ID]?.resourceId;
-    if (!rid || get(S.sceneDeleteAction) !== "delete") return;
-    try { await this.client.deleteResource(rid); this.E.log(`deleted LegendKeeper map "${sceneData.name}"`); }
+    const f = sceneData?.flags?.[MODULE_ID] ?? {};
+    const rid = f.resourceId;
+    if (!rid || f.exclude || get(S.sceneDeleteAction) !== "delete") return;
+    try {
+      // a map imported from LK can share its page with content and other maps: delete only that map
+      if (f.importedMap && f.documentId) await this.client.deleteDocument(rid, f.documentId);
+      else await this.client.deleteResource(rid);
+      this.E.log(`deleted LegendKeeper map "${sceneData.name}"`);
+    }
     catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
   }
 
@@ -167,7 +175,7 @@ export class MapSync {
             background: { src },
             journal: idx.entries.get(r.id)?.id ?? null,
             flags: { [MODULE_ID]: {
-              resourceId: r.id, documentId: d.id, name, bgSrc: src,
+              resourceId: r.id, documentId: d.id, name, bgSrc: src, importedMap: true,
               mapImage: { width: mi.width, height: mi.height, bounds: mi.bounds, url: mi.url },
             } },
           }, syncOpt());
@@ -244,12 +252,14 @@ export class MapSync {
       [`flags.${MODULE_ID}.name`]: name,
       [`flags.${MODULE_ID}.uri`]: feature.uri ?? null,
       [`flags.${MODULE_ID}.hidden`]: hidden,
+      [`flags.${MODULE_ID}.target`]: `${entry?.id ?? ""}|${page?.id ?? ""}`,
     };
     if (color && /^#[0-9a-f]{6}$/i.test(color)) data["texture.tint"] = color;
     return data;
   }
 
   async syncPins(scene) {
+    if (flag(scene, "exclude")) return;
     const { resourceId, documentId } = flags(scene);
     const img = flag(scene, "mapImage");
     let features;
@@ -282,7 +292,19 @@ export class MapSync {
         // link/name changes from LK
         const d = this.noteData(f, scene, idx);
         const u = {};
-        if ((d.entryId ?? null) !== (note.entryId ?? null) || (d.pageId ?? null) !== (note.pageId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; }
+        const curTarget = `${note.entryId ?? ""}|${note.pageId ?? ""}`;
+        const wantTarget = d[`flags.${MODULE_ID}.target`];
+        const remoteRetarget = nf.uri !== undefined && (f.uri ?? null) !== (nf.uri ?? null);
+        const localRetarget = nf.target !== undefined && curTarget !== nf.target;
+        if (localRetarget && !remoteRetarget) {
+          // retargeted in Foundry (maybe while no sync leader was online): keep it, and tell LK
+          if (get(S.pushNotes) && !this.E.pullOnly) await this.pushNoteUpdate(note);
+        } else if (wantTarget !== curTarget) {
+          u.entryId = d.entryId; u.pageId = d.pageId;
+          u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; u[`flags.${MODULE_ID}.target`] = wantTarget;
+        } else if (nf.target === undefined || remoteRetarget) {
+          u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; u[`flags.${MODULE_ID}.target`] = wantTarget;
+        }
         if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
         if (hiddenOf(f) !== !!nf.hidden) u[`flags.${MODULE_ID}.hidden`] = hiddenOf(f);
         if (Object.keys(u).length) {
@@ -322,18 +344,19 @@ export class MapSync {
   }
 
   async pushNoteCreate(note, scene = note.parent) {
-    if (!get(S.pushNotes) || flag(note, "featureId") || flag(note, "exclude")) return;
+    if (!get(S.pushNotes) || flag(note, "featureId") || flag(note, "exclude") || flag(scene, "exclude")) return;
     if (!flag(scene, "resourceId") || !flag(scene, "mapImage")) return;
     // the linked entry may still be on its way to LK
     if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
     const { params, pos } = this.featureParams(note, scene);
     const f = await this.client.createFeature(flag(scene, "resourceId"), flag(scene, "documentId"), params);
-    await note.update({ [`flags.${MODULE_ID}.featureId`]: f.id, [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.name`]: params.name, [`flags.${MODULE_ID}.uri`]: params.uri ?? null }, syncOpt());
+    await note.update({ [`flags.${MODULE_ID}.featureId`]: f.id, [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.name`]: params.name, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.target`]: `${note.entryId ?? ""}|${note.pageId ?? ""}` }, syncOpt());
     this.E.log(`added pin "${params.name}" to LegendKeeper map "${scene.name}"`);
   }
 
   async pushNoteUpdate(note) {
     const scene = note.parent;
+    if (flag(scene, "exclude") || flag(note, "exclude")) return;
     const fid = flag(note, "featureId");
     if (!fid) return this.pushNoteCreate(note, scene);
     if (!get(S.pushNotes)) return;
@@ -342,7 +365,11 @@ export class MapSync {
     const patch = {};
     if (!samePos(pos, flag(note, "pos"), img)) patch.pos = pos;
     if ((params.uri ?? null) !== (flag(note, "uri") ?? null) && params.uri) patch.uri = params.uri;
-    if (!Object.keys(patch).length) return;
+    const target = `${note.entryId ?? ""}|${note.pageId ?? ""}`;
+    if (!Object.keys(patch).length) {
+      if (flag(note, "target") !== target) await note.update({ [`flags.${MODULE_ID}.target`]: target }, syncOpt());
+      return;
+    }
     const rid = flag(scene, "resourceId"), did = flag(scene, "documentId");
     let newId = fid;
     try {
@@ -356,7 +383,7 @@ export class MapSync {
       if (err instanceof LKError && err.status === 404) { await note.update({ [`flags.${MODULE_ID}.-=featureId`]: null }, syncOpt()); return; }
       throw err;
     }
-    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.featureId`]: newId }, syncOpt());
+    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.featureId`]: newId, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
   }
 
   /** Move a pin; without PATCH (no relay) the pin is re-created. Returns the pin's (new) id. */
@@ -377,7 +404,7 @@ export class MapSync {
 
   async pushNoteDelete(noteData, scene) {
     const fid = noteData?.flags?.[MODULE_ID]?.featureId;
-    if (!fid || !get(S.pushNotes) || !flag(scene, "resourceId")) return;
+    if (!fid || !get(S.pushNotes) || !flag(scene, "resourceId") || flag(scene, "exclude") || noteData?.flags?.[MODULE_ID]?.exclude) return;
     try { await this.client.deleteFeature(flag(scene, "resourceId"), flag(scene, "documentId"), fid); }
     catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
   }

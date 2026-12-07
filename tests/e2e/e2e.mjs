@@ -2,12 +2,11 @@
  * End-to-end test against a live Foundry world and a scratch LegendKeeper project.
  * Drives a Chromium tab over CDP (playwright-core), logs in as a GM, and checks both sides.
  *
- * Env: CDP_URL (http://<ip>:9223), FOUNDRY_URL, FOUNDRY_WORLD (must match the active world),
+ * Env: CDP_URL (optional, http://<ip>:9223; default launches local headless Chromium), PLAYWRIGHT_MODULE, FOUNDRY_URL, FOUNDRY_WORLD (must match the active world),
  *      FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT, RELAY_URL (a relay the browser can reach),
  *      ONLY (optional comma-separated step ids, e.g. configure,bulk-to-lk)
  * Never point this at a real campaign: it creates and deletes journals, scenes and LK pages.
  */
-import { chromium } from "playwright-core";
 import { readFileSync } from "node:fs";
 import { deflateSync, crc32 } from "node:zlib";
 import assert from "node:assert/strict";
@@ -43,8 +42,13 @@ if (status.world !== WORLD) throw new Error(`active world is ${status.world}, ex
 const projects = await (await fetch("https://www.legendkeeper.com/api/v3/projects", { headers: { Authorization: `Bearer ${KEY}` } })).json();
 if (!projects.data.some(p => p.id === PROJECT) || projects.data.length !== 1) throw new Error("the LK key must reach exactly the scratch project");
 
-const browser = await chromium.connectOverCDP(env("CDP_URL"));
-const page = await browser.contexts()[0].newPage();
+// CDP_URL: drive an existing Chromium; otherwise launch a local headless one (WebGL via SwiftShader,
+// which Foundry's canvas needs). PLAYWRIGHT_MODULE picks the playwright build matching that browser.
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-core");
+const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL)
+  : await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const context = browser.contexts()[0] ?? await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+const page = await context.newPage();
 page.on("console", m => { if (/FoundryKeeper/.test(m.text())) console.log("   [fk]", m.text().replace("FoundryKeeper | ", "")); });
 page.on("pageerror", e => console.log("   [pageerror]", e.message));
 const ev = (fn, arg) => page.evaluate(fn, arg);
@@ -402,6 +406,36 @@ try {
     assert.equal(await pageOf(), d1.id);
   });
 
+
+  await step("note-retarget: a note retargeted in Foundry while offline keeps its target and updates the pin", async () => {
+    const goose = await entryByName("FK E2E Gilded Goose");
+    const noteInfo = await ev(() => { const n = game.scenes.getName("FK E2E Map Renamed").notes.find(x => x.entry?.name === "FK E2E Innkeeper Marta"); return n && { id: n.id, fid: n.flags.foundrykeeper.featureId }; });
+    assert.ok(noteInfo, "Marta note exists");
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(({ id, gid }) => game.scenes.getName("FK E2E Map Renamed").notes.get(id).update({ entryId: gid }), { id: noteInfo.id, gid: goose.id });
+    await ev(() => game.foundrykeeper.engine.start());
+    await idle();
+    assert.equal(await ev(id => game.scenes.getName("FK E2E Map Renamed").notes.get(id)?.entryId, noteInfo.id), goose.id, "Foundry target kept");
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const feat = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data.find(x => x.id === noteInfo.fid);
+    assert.equal(feat?.linkedResourceId, goose.flags.resourceId, "LK pin retargeted");
+  });
+
+  await step("scene-exclude: an excluded scene's notes and pins are left alone", async () => {
+    await ev(() => game.scenes.getName("FK E2E Map Renamed").setFlag("foundrykeeper", "exclude", true));
+    await idle();
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const before = await ev(() => game.scenes.getName("FK E2E Map Renamed").notes.size);
+    const featsBefore = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data.length;
+    const [[s0, w0], [n0, e0]] = f.mapImage.bounds;
+    await lk("POST", `/resources/${f.resourceId}/docs/${f.documentId}/features`, { type: "pin", name: "Ignored", pos: [n0 - 10 * (n0 - s0) / 1920, w0 + 10 * (e0 - w0) / 3840] });
+    await ev(async () => { const sc = game.scenes.getName("FK E2E Map Renamed"); await game.foundrykeeper.engine.maps.syncPins(sc); await sc.createEmbeddedDocuments("Note", [{ x: sc.dimensions.sceneX + 20, y: sc.dimensions.sceneY + 20, text: "Local" }]); });
+    await idle();
+    await syncNow();
+    assert.equal(await ev(() => game.scenes.getName("FK E2E Map Renamed").notes.size), before + 1, "LK pin not imported");
+    assert.equal((await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data.length, featsBefore + 1, "Foundry note not pushed");
+  });
+
   await step("queue: tasks skipped by a stop don't block later polls", async () => {
     await ev(async () => {
       const E = game.foundrykeeper.engine;
@@ -572,6 +606,22 @@ try {
     // nothing new went back to LK as a duplicate map
     const all = await lkList();
     assert.equal(all.filter(r => r.name === "FK Bulk LK Map").length, 1);
+  });
+
+
+  await step("imported-scene-delete: deleting a scene imported from LK deletes only its map document", async () => {
+    await ev(() => game.settings.set("foundrykeeper", "sceneDeleteAction", "delete"));
+    await ev(async () => { await game.settings.set("foundrykeeper", "enabled", true); await game.foundrykeeper.engine.refresh(); });
+    await page.waitForFunction(() => game.foundrykeeper.engine.running, null, { timeout: 10000 });
+    await idle();
+    const f = await ev(() => game.scenes.getName("FK Bulk LK Map").flags.foundrykeeper);
+    assert.ok(f.importedMap);
+    await ev(() => game.scenes.getName("FK Bulk LK Map").delete());
+    await idle();
+    const r = await lk("GET", `/resources/${f.resourceId}`);
+    assert.ok(r, "LK page kept");
+    assert.ok(!r.documents.some(d => d.id === f.documentId), "its map document deleted");
+    await ev(() => game.settings.set("foundrykeeper", "sceneDeleteAction", "ignore"));
   });
 
   await step("project: links are adopted when unrecorded, and cleared (not deleted) on a project switch", async () => {
