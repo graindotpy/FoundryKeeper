@@ -8,6 +8,7 @@
     "Settings": {
       "pollSeconds": { "Name": "Check LegendKeeper every (seconds)", "Hint": "How often the sync leader looks for changes made in LegendKeeper. Each check uses a few API requests; LegendKeeper allows 300 a minute." },
       "syncJournals": { "Name": "Sync journals", "Hint": "Two-way sync between journal entries and LegendKeeper pages." },
+      "syncMediaPages": { "Name": "Send image and PDF pages to LegendKeeper", "Hint": "Image, PDF and video journal pages become pages of the LegendKeeper entry: images as uploaded images, PDFs and videos as links (YouTube as a player). One way: edits to those pages in LegendKeeper are replaced by the next change in Foundry." },
       "syncScenes": { "Name": "Create LegendKeeper maps from scenes", "Hint": "Each scene with an image background gets a LegendKeeper map (one way: Foundry to LegendKeeper)." },
       "syncPins": { "Name": "Add LegendKeeper pins to scenes", "Hint": "Pins on a scene's LegendKeeper map appear as map notes, linked to the synced journal entry." },
       "pushNotes": { "Name": "Add Foundry map notes to LegendKeeper", "Hint": "Map notes placed on a synced scene become pins on its LegendKeeper map, and moving either moves the other." },

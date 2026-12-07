@@ -351,14 +351,16 @@ export class SyncEngine {
       this.enqueue(`delete "${doc.name}"`, () => J.pushDelete(data, "JournalEntry"));
     });
     Hooks.on("createJournalEntryPage", (page, options) => {
-      if (!guard(options) || !get(S.syncJournals) || page.type !== "text") return;
+      if (!guard(options) || !get(S.syncJournals) || !J.syncable(page)) return;
       if (!flag(page.parent, "resourceId")) return; // the entry create carries its pages
       this.debounce(`page:${page.uuid}`, 1500, `create page "${page.name}"`, () => J.pushPageCreate(page));
     });
     Hooks.on("updateJournalEntryPage", (page, changes, options) => {
-      if (!guard(options) || !get(S.syncJournals) || page.type !== "text" || flag(page, "exclude")) return;
+      if (!guard(options) || !get(S.syncJournals) || !J.syncable(page) || flag(page, "exclude")) return;
       if (!J.inFoundryScope(page.parent)) return;
-      if (foundry.utils.hasProperty(changes, "text.content")) {
+      const media = page.type !== "text";
+      if (media ? ("src" in changes || "name" in changes || foundry.utils.hasProperty(changes, "image.caption"))
+        : foundry.utils.hasProperty(changes, "text.content")) {
         this.debounce(`page:${page.uuid}`, 2500, `push "${page.parent.name} / ${page.name}"`, () => J.pushPage(page));
       }
       if ("name" in changes) this.enqueue(`rename page "${page.name}"`, () => J.pushPageMeta(page));
