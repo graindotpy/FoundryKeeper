@@ -1,0 +1,343 @@
+/**
+ * End-to-end test against a live Foundry world and a scratch LegendKeeper project.
+ * Drives a Chromium tab over CDP (playwright-core), logs in as a GM, and checks both sides.
+ *
+ * Env: CDP_URL (http://<ip>:9223), FOUNDRY_URL, FOUNDRY_WORLD (must match the active world),
+ *      FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT
+ * Never point this at a real campaign: it creates and deletes journals, scenes and LK pages.
+ */
+import { chromium } from "playwright-core";
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const env = k => { const v = process.env[k]; if (!v) throw new Error(`set ${k}`); return v; };
+const FOUNDRY = env("FOUNDRY_URL"), WORLD = env("FOUNDRY_WORLD"), PROJECT = env("LK_PROJECT");
+const KEY = readFileSync(env("LK_KEY_FILE"), "utf8").trim();
+const PW = readFileSync(env("FOUNDRY_PW_FILE"), "utf8").trim();
+const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(",")) : null;
+
+const lk = async (method, path, body) => {
+  const r = await fetch(`https://www.legendkeeper.com/api/v3/projects/${PROJECT}${path}`, {
+    method, headers: { Authorization: `Bearer ${KEY}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`${method} ${path} ${r.status} ${t}`);
+  return t ? JSON.parse(t) : null;
+};
+const lkList = async () => { const out = []; let c; do { const r = await lk("GET", `/resources?limit=100${c ? `&cursor=${c}` : ""}`); out.push(...r.data); c = r.hasMore ? r.nextCursor : null; } while (c); return out; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const status = await (await fetch(`${FOUNDRY}/api/status`)).json();
+if (status.world !== WORLD) throw new Error(`active world is ${status.world}, expected ${WORLD}`);
+const projects = await (await fetch("https://www.legendkeeper.com/api/v3/projects", { headers: { Authorization: `Bearer ${KEY}` } })).json();
+if (!projects.data.some(p => p.id === PROJECT) || projects.data.length !== 1) throw new Error("the LK key must reach exactly the scratch project");
+
+const browser = await chromium.connectOverCDP(env("CDP_URL"));
+const page = await browser.contexts()[0].newPage();
+page.on("console", m => { if (/FoundryKeeper/.test(m.text())) console.log("   [fk]", m.text().replace("FoundryKeeper | ", "")); });
+page.on("pageerror", e => console.log("   [pageerror]", e.message));
+const ev = (fn, arg) => page.evaluate(fn, arg);
+const results = [];
+async function step(name, fn) {
+  if (ONLY && !ONLY.has(name.split(":")[0])) return;
+  process.stdout.write(`• ${name}\n`);
+  try { await fn(); results.push([name, "ok"]); console.log("  ✔"); }
+  catch (e) { results.push([name, e.message]); console.log("  ✖", e.message); }
+}
+async function idle(timeout = 90000) {
+  await sleep(300);
+  await page.waitForFunction(() => { const e = game.foundrykeeper.engine; return e.pending === 0 && e.debounces.size === 0; }, null, { timeout, polling: 250 });
+}
+async function syncNow() { await ev(() => game.foundrykeeper.engine.syncNow()); await idle(); }
+const entryByName = name => ev(n => { const e = game.journal.getName(n); return e && { id: e.id, uuid: e.uuid, flags: e.flags.foundrykeeper, folder: e.folder?.name ?? null, pages: e.pages.map(p => ({ id: p.id, name: p.name, html: p.text.content, flags: { documentId: p.flags.foundrykeeper?.documentId, version: p.flags.foundrykeeper?.version } })) }; }, name);
+
+try {
+  await page.goto(`${FOUNDRY}/join`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('select[name="userid"]', { timeout: 30000 });
+  await page.selectOption('select[name="userid"]', { label: env("FOUNDRY_USER") });
+  await page.fill('input[name="password"]', PW);
+  await page.click('button[name="join"]');
+  await page.waitForURL(/\/game/, { timeout: 30000 });
+  await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper, null, { timeout: 120000 });
+
+  await step("configure: connect and run the first sync", async () => {
+    await ev(async ({ key, project, relay }) => {
+      await game.settings.set("foundrykeeper", "apiKey", key);
+      await game.settings.set("foundrykeeper", "projectId", project);
+      await game.settings.set("foundrykeeper", "pollSeconds", 600);
+      await game.settings.set("foundrykeeper", "relayUrl", relay);
+      await game.settings.set("foundrykeeper", "enabled", true);
+      await game.foundrykeeper.engine.refresh();
+    }, { key: KEY, project: PROJECT, relay: process.env.RELAY_URL ?? "" });
+    await page.waitForFunction(() => game.foundrykeeper.engine.running, null, { timeout: 10000 });
+    await idle(240000);
+    const st = await ev(() => game.foundrykeeper.engine.status());
+    assert.equal(st.isLeader, true);
+    assert.ok(st.lastSync, "first sync finished");
+    assert.equal(st.lastError, null, JSON.stringify(st.lastError));
+  });
+
+  await step("lk2f: LK page created via API appears in Foundry with content", async () => {
+    await lk("POST", "/resources", { name: "FK E2E Innkeeper", documents: [{ type: "page", blocks: [
+      { kind: "heading", level: 2, content: [{ text: "Marta" }] },
+      { kind: "paragraph", content: [{ text: "Runs the " }, { text: "Gilded Goose", bold: true }, { text: "." }] },
+      { kind: "secret", children: [{ kind: "paragraph", content: [{ text: "Is secretly a spy." }] }] },
+    ] }] });
+    await syncNow();
+    const e = await entryByName("FK E2E Innkeeper");
+    assert.ok(e, "entry imported");
+    assert.match(e.pages[0].html, /<strong>Gilded Goose<\/strong>/);
+    assert.match(e.pages[0].html, /class="secret"/);
+  });
+
+  await step("f2lk: Foundry journal created appears in LK", async () => {
+    await ev(async () => {
+      const marta = game.journal.getName("FK E2E Innkeeper");
+      await JournalEntry.create({ name: "FK E2E Tavern", pages: [{ name: "Overview", type: "text", text: { content:
+        `<h2>The Gilded Goose</h2><p>A <em>cosy</em> inn run by @UUID[${marta.uuid}]{Marta}.</p><ul><li><p>Ale: 4cp</p></li><li><p>Room: 5sp</p></li></ul>` } }] });
+    });
+    await idle();
+    const e = await entryByName("FK E2E Tavern");
+    assert.ok(e.flags?.resourceId, "linked to LK");
+    const marta = await entryByName("FK E2E Innkeeper");
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.deepEqual(blocks.blocks.map(b => b.kind), ["heading", "paragraph", "bulletList"]);
+    const mention = blocks.blocks[1].content.find(r => r.mention);
+    assert.equal(mention?.mention.resourceId, marta.flags.resourceId, "mention points at the LK page of the linked entry");
+  });
+
+  await step("f2lk-edit: editing in Foundry updates LK", async () => {
+    await ev(async () => {
+      const p = game.journal.getName("FK E2E Tavern").pages.contents[0];
+      await p.update({ "text.content": p.text.content.replace("Room: 5sp", "Room: 7sp") });
+    });
+    await idle();
+    const e = await entryByName("FK E2E Tavern");
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Room: 7sp/);
+  });
+
+  await step("lk2f-edit: editing in LK updates Foundry", async () => {
+    const e = await entryByName("FK E2E Tavern");
+    const cur = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    const blocks = [...cur.blocks, { kind: "paragraph", content: [{ text: "Closed on holy days." }] }];
+    await lk("PUT", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`, { blocks });
+    await syncNow();
+    const after = await entryByName("FK E2E Tavern");
+    assert.match(after.pages[0].html, /Closed on holy days/);
+    assert.match(after.pages[0].html, /Room: 7sp/);
+    assert.match(after.pages[0].html, /@UUID\[JournalEntry\.[^\]]+\]\{Marta\}/, "mention survives as a Foundry link");
+  });
+
+  await step("rename: both directions", async () => {
+    const e = await entryByName("FK E2E Innkeeper");
+    await lk("PATCH", `/resources/${e.flags.resourceId}`, { name: "FK E2E Innkeeper Marta" });
+    await syncNow();
+    assert.ok(await entryByName("FK E2E Innkeeper Marta"), "renamed in Foundry");
+    await ev(() => game.journal.getName("FK E2E Tavern").update({ name: "FK E2E Gilded Goose" }));
+    await idle();
+    const t = await entryByName("FK E2E Gilded Goose");
+    const r = await lk("GET", `/resources/${t.flags.resourceId}`);
+    assert.equal(r.name, "FK E2E Gilded Goose");
+  });
+
+  await step("folders: a Foundry folder becomes a parent page in LK", async () => {
+    await ev(async () => {
+      const f = await Folder.create({ name: "FK E2E Region", type: "JournalEntry" });
+      await JournalEntry.create({ name: "FK E2E Village", folder: f.id, pages: [{ name: "Village", type: "text", text: { content: "<p>Small.</p>" } }] });
+    });
+    await idle();
+    const v = await entryByName("FK E2E Village");
+    const fr = await ev(() => game.folders.getName("FK E2E Region")?.flags.foundrykeeper?.resourceId);
+    assert.ok(fr, "folder linked");
+    const r = await lk("GET", `/resources/${v.flags.resourceId}`);
+    assert.equal(r.parentId, fr);
+  });
+
+  await step("lk-tree: LK child pages import inside a folder", async () => {
+    const parent = await lk("POST", "/resources", { name: "FK E2E Kingdom", documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "A kingdom." }] }] }] });
+    await lk("POST", "/resources", { name: "FK E2E Capital", parentId: parent.id, documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "The capital." }] }] }] });
+    await syncNow();
+    const k = await entryByName("FK E2E Kingdom"), c = await entryByName("FK E2E Capital");
+    assert.equal(k.folder, "FK E2E Kingdom", "parent content sits in its own folder");
+    assert.equal(c.folder, "FK E2E Kingdom");
+  });
+
+  await step("scene: a Foundry scene creates an LK map", async () => {
+    await ev(() => Scene.create({ name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, background: { src: "nue/defaultscene/fvtt-background.webp" } }));
+    await idle(180000);
+    const f = await ev(() => game.scenes.getName("FK E2E Map").flags.foundrykeeper);
+    assert.ok(f?.resourceId && f?.documentId && f?.mapImage, JSON.stringify(f));
+    const doc = await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}`);
+    assert.equal(doc.type, "map");
+    assert.equal(doc.mapImage.width, 3840);
+  });
+
+  await step("pins: an LK pin becomes a linked map note", async () => {
+    const f = await ev(() => game.scenes.getName("FK E2E Map").flags.foundrykeeper);
+    const goose = await entryByName("FK E2E Gilded Goose");
+    // image centre: pixel (1920, 960)
+    const [[s, w], [n, e]] = f.mapImage.bounds;
+    const pos = [n - 960 * (n - s) / 1920, w + 1920 * (e - w) / 3840];
+    await lk("POST", `/resources/${f.resourceId}/docs/${f.documentId}/features`, { type: "pin", name: "Goose", pos, uri: `lk://resources/${goose.flags.resourceId}` });
+    await syncNow();
+    const notes = await ev(() => game.scenes.getName("FK E2E Map").notes.map(n => ({ x: n.x, y: n.y, entryId: n.entryId, fid: n.flags.foundrykeeper?.featureId })));
+    const dims = await ev(() => { const d = game.scenes.getName("FK E2E Map").dimensions; return { sx: d.sceneX, sy: d.sceneY }; });
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].entryId, goose.id);
+    assert.ok(Math.abs(notes[0].x - (dims.sx + 1920)) <= 1 && Math.abs(notes[0].y - (dims.sy + 960)) <= 1, JSON.stringify({ notes, dims }));
+  });
+
+  await step("pins-move: moving the pin in LK moves the note", async () => {
+    const f = await ev(() => game.scenes.getName("FK E2E Map").flags.foundrykeeper);
+    const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
+    const [[s, w], [n, e]] = f.mapImage.bounds;
+    const pos = [n - 100 * (n - s) / 1920, w + 200 * (e - w) / 3840];
+    await lk("PATCH", `/resources/${f.resourceId}/docs/${f.documentId}/features/${feats[0].id}`, { pos });
+    await syncNow();
+    const note = await ev(() => { const n = game.scenes.getName("FK E2E Map").notes.contents[0]; const d = n.parent.dimensions; return { x: n.x - d.sceneX, y: n.y - d.sceneY }; });
+    assert.deepEqual(note, { x: 200, y: 100 });
+  });
+
+  await step("notes: a Foundry note becomes an LK pin", async () => {
+    await ev(async () => {
+      const s = game.scenes.getName("FK E2E Map"); const d = s.dimensions;
+      const marta = game.journal.getName("FK E2E Innkeeper Marta");
+      await s.createEmbeddedDocuments("Note", [{ x: d.sceneX + 3000, y: d.sceneY + 1500, entryId: marta.id }]);
+    });
+    await idle();
+    const f = await ev(() => game.scenes.getName("FK E2E Map").flags.foundrykeeper);
+    const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
+    const marta = await entryByName("FK E2E Innkeeper Marta");
+    const pin = feats.find(x => x.linkedResourceId === marta.flags.resourceId);
+    assert.ok(pin, JSON.stringify(feats));
+    const x = (pin.pos[1] - f.mapImage.bounds[0][1]) * 3840 / (f.mapImage.bounds[1][1] - f.mapImage.bounds[0][1]);
+    assert.ok(Math.abs(x - 3000) < 1, `x=${x}`);
+  });
+
+  await step("delete-f: deleting in Foundry deletes in LK", async () => {
+    const v = await entryByName("FK E2E Village");
+    await ev(() => game.journal.getName("FK E2E Village").delete());
+    await idle();
+    const all = await lkList();
+    assert.ok(!all.some(r => r.id === v.flags.resourceId));
+  });
+
+  await step("delete-lk: deleting in LK archives in Foundry", async () => {
+    const c = await entryByName("FK E2E Capital");
+    await lk("DELETE", `/resources/${c.flags.resourceId}`);
+    await syncNow();
+    const after = await entryByName("FK E2E Capital");
+    assert.equal(after.folder, "LegendKeeper (deleted)");
+    assert.ok(!after.flags.resourceId);
+  });
+
+
+  await step("region: an emptied Foundry folder stays a folder", async () => {
+    assert.ok(!(await entryByName("FK E2E Region")), "no entry created for the emptied folder");
+  });
+
+  await step("image: a Foundry image is uploaded as an LK asset", async () => {
+    await ev(() => JournalEntry.create({ name: "FK E2E Picture", pages: [{ name: "Pic", type: "text", text: { content: `<p>Look:</p><p><img src="icons/svg/castle.svg"></p>` } }] }));
+    await idle();
+    const e = await entryByName("FK E2E Picture");
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    const img = blocks.blocks.find(b => b.kind === "image");
+    assert.match(img?.url ?? "", /^https:\/\/assets\.legendkeeper\.com\//, JSON.stringify(blocks.blocks));
+  });
+
+  await step("conflict: both sides edited, LK wins and Foundry text is kept as a copy", async () => {
+    const e = await entryByName("FK E2E Gilded Goose");
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(async () => { const p = game.journal.getName("FK E2E Gilded Goose").pages.contents[0]; await p.update({ "text.content": p.text.content + "<p>Foundry edit.</p>" }); });
+    const cur = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    await lk("PUT", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`, { blocks: [...cur.blocks, { kind: "paragraph", content: [{ text: "LK edit." }] }] });
+    await ev(() => game.foundrykeeper.engine.start());
+    await idle();
+    const after = await entryByName("FK E2E Gilded Goose");
+    assert.match(after.pages[0].html, /LK edit\./);
+    assert.doesNotMatch(after.pages[0].html, /Foundry edit\./);
+    const copy = after.pages.find(p => /Foundry copy/.test(p.name));
+    assert.ok(copy && /Foundry edit\./.test(copy.html), "Foundry version kept");
+  });
+
+  await step("offline: changes made while no sync leader was online are pushed on start", async () => {
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(async () => {
+      const p = game.journal.getName("FK E2E Picture").pages.contents[0];
+      await p.update({ "text.content": "<p>Edited offline.</p>" });
+      await game.journal.getName("FK E2E Picture").update({ name: "FK E2E Picture Renamed" });
+      await JournalEntry.create({ name: "FK E2E Offline New", pages: [{ name: "Main", type: "text", text: { content: "<p>Made offline.</p>" } }] });
+    });
+    await ev(() => game.foundrykeeper.engine.start());
+    await idle();
+    const e = await entryByName("FK E2E Picture Renamed");
+    const r = await lk("GET", `/resources/${e.flags.resourceId}`);
+    assert.equal(r.name, "FK E2E Picture Renamed");
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Edited offline/);
+    const n = await entryByName("FK E2E Offline New");
+    assert.ok(n.flags?.resourceId);
+  });
+
+  await step("scene-rename: renaming a scene renames its LK map", async () => {
+    await ev(() => game.scenes.getName("FK E2E Map").update({ name: "FK E2E Map Renamed" }));
+    await idle();
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    assert.equal((await lk("GET", `/resources/${f.resourceId}`)).name, "FK E2E Map Renamed");
+  });
+
+  await step("pin-delete: deleting a pin in LK removes the note", async () => {
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
+    const goose = feats.find(x => x.name === "Goose");
+    await lk("DELETE", `/resources/${f.resourceId}/docs/${f.documentId}/features/${goose.id}`);
+    await syncNow();
+    const n = await ev(() => game.scenes.getName("FK E2E Map Renamed").notes.size);
+    assert.equal(n, 1);
+  });
+
+
+  await step("editor: saving through Foundry's editor keeps LK block ids and writes nothing", async () => {
+    const before = await ev(() => game.foundrykeeper.engine.client.stats.writes);
+    const ids = await ev(async () => {
+      const p = game.journal.getName("FK E2E Innkeeper Marta").pages.contents[0];
+      const PM = foundry.prosemirror;
+      const html = PM.dom.serializeString(PM.dom.parseString(p.text.content).content);
+      await p.update({ "text.content": html });
+      return (html.match(/data-lk-id=/g) ?? []).length;
+    });
+    assert.ok(ids >= 3, `ids kept: ${ids}`);
+    await idle();
+    await syncNow();
+    const after = await ev(() => game.foundrykeeper.engine.client.stats.writes);
+    assert.equal(after - before, 0);
+  });
+
+  await step("ui: config window and a synced journal render", async () => {
+    await ev(() => { new game.foundrykeeper.FoundryKeeperConfig().render(true); });
+    await page.waitForSelector("#foundrykeeper-config", { timeout: 10000 });
+    await sleep(800);
+    if (process.env.SHOT_DIR) await page.locator("#foundrykeeper-config").screenshot({ path: `${process.env.SHOT_DIR}/config.png` });
+    await ev(() => ui.windows && Object.values(ui.windows).forEach(w => w.close?.()));
+    await ev(() => foundry.applications.instances.get("foundrykeeper-config")?.close());
+    await ev(() => game.journal.getName("FK E2E Gilded Goose").sheet.render(true));
+    await sleep(2500);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/journal.png` });
+    await ev(() => game.journal.getName("FK E2E Gilded Goose").sheet.close());
+  });
+
+  await step("idle: a quiet sync changes nothing", async () => {
+    const before = await ev(() => game.foundrykeeper.engine.client.stats.writes);
+    await syncNow();
+    const after = await ev(() => game.foundrykeeper.engine.client.stats.writes);
+    assert.equal(after - before, 0, "no LK writes when nothing changed");
+  });
+} finally {
+  console.log("\nResults:");
+  for (const [n, r] of results) console.log(`${r === "ok" ? "✔" : "✖"} ${n}${r === "ok" ? "" : ` — ${r}`}`);
+  if (!process.env.KEEP) { await page.evaluate(() => game.logOut()).catch(() => {}); await sleep(1500); await page.close().catch(() => {}); }
+  await browser.close().catch(() => {});
+  process.exitCode = results.every(([, r]) => r === "ok") ? 0 : 1;
+}

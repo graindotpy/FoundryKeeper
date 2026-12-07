@@ -1,0 +1,7 @@
+name = "foundrykeeper-relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Comma-separated Foundry origins allowed to use the relay (scheme://host[:port], no trailing slash).
+ALLOWED_ORIGINS = "http://192.168.4.148:25530,https://foundry.grainserver.co.uk"

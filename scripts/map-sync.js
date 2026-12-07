@@ -1,0 +1,309 @@
+/**
+ * Scenes -> LegendKeeper maps (one way), and LK map pins <-> Foundry map notes.
+ *
+ * Each synced scene gets an LK resource (under a "Foundry Scenes" parent) with one `map`
+ * document whose image is the scene background. Renaming the scene or changing its background
+ * updates the LK map; edits to the map in LK never change the scene.
+ *
+ * Pins on that LK map become Notes on the scene, linked to the synced journal entry of the
+ * resource the pin points at. Notes added in Foundry become pins in LK (setting `pushNotes`), and
+ * moving either one moves the other.
+ */
+import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
+import { lkPosToScene, sceneToLkPos, samePos } from "./geometry.js";
+import { newLkId, LKError } from "./lk-client.js";
+
+const VIDEO = /\.(webm|mp4|m4v|ogv|ogg)(\?|$)/i;
+const DEFAULT_ICON = "icons/svg/book.svg";
+const UNLINKED_ICON = "icons/svg/direction.svg";
+/** A few LK (FontAwesome) pin glyphs with a natural Foundry core icon. */
+const ICONS = {
+  "castle": "icons/svg/castle.svg", "chess-rook": "icons/svg/castle.svg", "fort-awesome": "icons/svg/castle.svg",
+  "city": "icons/svg/city.svg", "building": "icons/svg/city.svg", "house": "icons/svg/house.svg", "home": "icons/svg/house.svg",
+  "skull": "icons/svg/skull.svg", "skull-crossbones": "icons/svg/skull.svg", "dungeon": "icons/svg/cave.svg",
+  "mountain": "icons/svg/mountain.svg", "tree": "icons/svg/oak.svg", "anchor": "icons/svg/anchor.svg",
+  "beer": "icons/svg/tankard.svg", "beer-mug-empty": "icons/svg/tankard.svg", "crown": "icons/svg/crown.svg",
+  "dragon": "icons/svg/dragon.svg", "church": "icons/svg/temple.svg", "place-of-worship": "icons/svg/temple.svg",
+  "flag": "icons/svg/hanging-sign.svg", "user": "icons/svg/mystery-man.svg", "person": "icons/svg/mystery-man.svg",
+  "coins": "icons/svg/coins.svg", "sword": "icons/svg/sword.svg", "khanda": "icons/svg/sword.svg",
+  "campground": "icons/svg/fire.svg", "fire": "icons/svg/fire.svg", "water": "icons/svg/waterfall.svg",
+};
+
+export class MapSync {
+  constructor(engine) {
+    this.E = engine;
+    this.cursor = 0;
+  }
+  get client() { return this.E.client; }
+
+  isSyncable(scene) {
+    if (flag(scene, "exclude")) return false;
+    if (scene.id.startsWith("NUEDEFAULTSCENE")) return false;
+    const src = scene.background?.src;
+    return !!src && !VIDEO.test(src);
+  }
+
+  async mapsParent() {
+    let id = get(S.mapsParentId);
+    if (id) {
+      try { await this.client.getResource(id); return id; }
+      catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
+    }
+    const r = await this.client.createResource({ id: newLkId(), name: "Foundry Scenes", iconGlyph: "map" });
+    await set(S.mapsParentId, r.id);
+    this.E.log(`created "Foundry Scenes" in LegendKeeper`);
+    return r.id;
+  }
+
+  /** Scene created/renamed/re-backgrounded, or start-up reconcile. */
+  async pushScene(scene) {
+    if (!this.isSyncable(scene)) return;
+    const f = flags(scene);
+    let { resourceId, documentId } = f;
+    if (resourceId) {
+      try { await this.client.getDocument(resourceId, documentId); }
+      catch (err) {
+        if (err instanceof LKError && err.status === 404) { resourceId = null; }
+        else throw err;
+      }
+    }
+    if (!resourceId) {
+      const parentId = await this.mapsParent();
+      const id = f.pendingId ?? newLkId();
+      if (!f.pendingId) await scene.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
+      let r;
+      try {
+        r = await this.client.createResource({ id, name: scene.name, parentId, iconGlyph: "map", documents: [{ type: "map", name: "Map" }] }, `fk-${id}`);
+      } catch (err) {
+        if (err instanceof LKError && err.code === "DUPLICATE_ID") r = await this.client.getResource(id);
+        else throw err;
+      }
+      resourceId = r.id;
+      documentId = r.documents.find(d => d.type === "map" || d.type === "blank")?.id;
+      await scene.update({
+        [`flags.${MODULE_ID}.resourceId`]: resourceId, [`flags.${MODULE_ID}.documentId`]: documentId,
+        [`flags.${MODULE_ID}.name`]: scene.name, [`flags.${MODULE_ID}.bgSrc`]: null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+      }, syncOpt());
+      this.E.log(`created LegendKeeper map "${scene.name}"`);
+    }
+    if (scene.name !== flag(scene, "name") && this.E.canPatch("renaming LegendKeeper maps")) {
+      await this.client.updateResource(resourceId, { name: scene.name });
+      await scene.update({ [`flags.${MODULE_ID}.name`]: scene.name }, syncOpt());
+    }
+    if (scene.background.src !== flag(scene, "bgSrc") && this.E.canPatch("setting LegendKeeper map images")) {
+      const asset = await this.E.uploadFromFoundry(scene.background.src, `${scene.name} (Foundry scene)`);
+      const doc = await this.client.updateDocument(resourceId, documentId, { mapImage: { assetId: asset.id } });
+      const mi = doc.mapImage;
+      await scene.update({
+        [`flags.${MODULE_ID}.bgSrc`]: scene.background.src,
+        [`flags.${MODULE_ID}.mapImage`]: { width: mi.width, height: mi.height, bounds: mi.bounds, url: mi.url },
+      }, syncOpt());
+      this.E.log(`uploaded the background of "${scene.name}" to its LegendKeeper map`);
+    }
+  }
+
+  async deleteScene(sceneData) {
+    const rid = sceneData?.flags?.[MODULE_ID]?.resourceId;
+    if (!rid || get(S.sceneDeleteAction) !== "delete") return;
+    try { await this.client.deleteResource(rid); this.E.log(`deleted LegendKeeper map "${sceneData.name}"`); }
+    catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
+  }
+
+  async reconcileScenes() {
+    for (const scene of game.scenes) {
+      if (!this.isSyncable(scene)) continue;
+      const f = flags(scene);
+      if (!f.resourceId || f.name !== scene.name || f.bgSrc !== scene.background.src) await this.pushScene(scene);
+    }
+  }
+
+  // ------------------------------------------------------------ pins <-> notes
+
+  /** Scene rectangle the background image fills. */
+  rect(scene) {
+    const d = scene.dimensions ?? scene.getDimensions();
+    return {
+      sceneX: d.sceneX, sceneY: d.sceneY, sceneWidth: d.sceneWidth, sceneHeight: d.sceneHeight,
+      offsetX: scene.background?.offsetX ?? 0, offsetY: scene.background?.offsetY ?? 0,
+    };
+  }
+
+  linkedScenes() {
+    return game.scenes.filter(s => flag(s, "resourceId") && flag(s, "documentId") && flag(s, "mapImage") && !flag(s, "exclude"));
+  }
+
+  /** Check pins on the scenes people are looking at every cycle, the others a few at a time. */
+  async reconcilePins(budget = 3) {
+    if (!get(S.syncPins) && !get(S.pushNotes)) return;
+    const scenes = this.linkedScenes();
+    if (!scenes.length) return;
+    const viewed = new Set(game.users.filter(u => u.active && u.viewedScene).map(u => u.viewedScene));
+    if (game.scenes.active) viewed.add(game.scenes.active.id);
+    const hot = scenes.filter(s => viewed.has(s.id));
+    const cold = scenes.filter(s => !viewed.has(s.id));
+    const pick = [...hot];
+    for (let i = 0; i < Math.min(budget, cold.length); i++) pick.push(cold[(this.cursor + i) % cold.length]);
+    this.cursor = cold.length ? (this.cursor + budget) % cold.length : 0;
+    for (const s of pick) await this.syncPins(s);
+  }
+
+  entryFor(feature, idx) {
+    const rid = feature.linkedResourceId ?? /^lk:\/\/resources\/([^/]+)/.exec(feature.uri ?? "")?.[1];
+    const did = /\/docs\/([^/]+)$/.exec(feature.uri ?? "")?.[1] ?? /^lk:\/\/documents\/(.+)$/.exec(feature.uri ?? "")?.[1];
+    let entry = rid ? idx.entries.get(rid) : null;
+    let page = did ? idx.pages.get(did) : null;
+    if (!entry && page) entry = page.parent;
+    if (page && entry && page.parent?.id !== entry.id) page = null;
+    return { entry, page, rid };
+  }
+
+  noteData(feature, scene, idx) {
+    const img = flag(scene, "mapImage");
+    const pt = lkPosToScene(feature.pos, img, this.rect(scene));
+    const { entry, page } = this.entryFor(feature, idx);
+    const name = feature.name || feature.inherited?.name || "";
+    const glyph = (feature.iconGlyph ?? feature.inherited?.iconGlyph ?? "").replace(/^fa[srlbd]? fa-/, "");
+    const color = feature.iconColor ?? feature.inherited?.iconColor;
+    const data = {
+      x: pt.x, y: pt.y,
+      entryId: entry?.id ?? null, pageId: page?.id ?? null,
+      text: entry && (name === entry.name) ? "" : name,
+      "texture.src": ICONS[glyph] ?? (entry ? DEFAULT_ICON : UNLINKED_ICON),
+      [`flags.${MODULE_ID}.featureId`]: feature.id,
+      [`flags.${MODULE_ID}.pos`]: feature.pos,
+      [`flags.${MODULE_ID}.name`]: name,
+    };
+    if (color && /^#[0-9a-f]{6}$/i.test(color)) data["texture.tint"] = color;
+    return data;
+  }
+
+  async syncPins(scene) {
+    const { resourceId, documentId } = flags(scene);
+    const img = flag(scene, "mapImage");
+    let features;
+    try { features = await this.client.listFeatures(resourceId, documentId); }
+    catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
+    const pins = features.filter(f => f.type === "pin" && Array.isArray(f.pos));
+    const idx = this.E.journals.index();
+    const notes = scene.notes.contents;
+    const byFeature = new Map(notes.filter(n => flag(n, "featureId")).map(n => [flag(n, "featureId"), n]));
+    const toCreate = [], toUpdate = [], toDelete = [];
+
+    if (get(S.syncPins)) {
+      for (const f of pins) {
+        const note = byFeature.get(f.id);
+        if (!note) { toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx))); continue; }
+        const nf = flags(note);
+        const lkMoved = !samePos(f.pos, nf.pos, img);
+        const notePos = sceneToLkPos({ x: note.x, y: note.y }, img, this.rect(scene));
+        const fMoved = !samePos(notePos, nf.pos, img);
+        if (lkMoved) {
+          const d = this.noteData(f, scene, idx);
+          toUpdate.push({ _id: note.id, x: d.x, y: d.y, [`flags.${MODULE_ID}.pos`]: f.pos });
+        } else if (fMoved && get(S.pushNotes)) {
+          const nid = await this.moveFeature(resourceId, documentId, f, notePos);
+          toUpdate.push({ _id: note.id, [`flags.${MODULE_ID}.pos`]: notePos, [`flags.${MODULE_ID}.featureId`]: nid });
+          if (nid !== f.id) continue;
+        }
+        // link/name changes from LK
+        const d = this.noteData(f, scene, idx);
+        const u = {};
+        if ((d.entryId ?? null) !== (note.entryId ?? null)) { u.entryId = d.entryId; u.pageId = d.pageId; }
+        if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
+        if (Object.keys(u).length) {
+          const ex = toUpdate.find(x => x._id === note.id);
+          if (ex) Object.assign(ex, u); else toUpdate.push({ _id: note.id, ...u });
+        }
+      }
+      const live = new Set(pins.map(f => f.id));
+      for (const [fid, note] of byFeature) if (!live.has(fid)) toDelete.push(note.id);
+    }
+
+    if (get(S.pushNotes)) {
+      for (const note of notes) {
+        if (flag(note, "featureId") || flag(note, "exclude")) continue;
+        await this.pushNoteCreate(note, scene);
+      }
+    }
+    if (toCreate.length) await scene.createEmbeddedDocuments("Note", toCreate, syncOpt());
+    if (toUpdate.length) await scene.updateEmbeddedDocuments("Note", toUpdate, syncOpt());
+    if (toDelete.length) await scene.deleteEmbeddedDocuments("Note", toDelete, syncOpt());
+    if (toCreate.length + toUpdate.length + toDelete.length) {
+      this.E.log(`map "${scene.name}": ${toCreate.length} pin(s) added, ${toUpdate.length} updated, ${toDelete.length} removed`);
+    }
+  }
+
+  featureParams(note, scene) {
+    const img = flag(scene, "mapImage");
+    const pos = sceneToLkPos({ x: note.x, y: note.y }, img, this.rect(scene));
+    const entry = note.entry;
+    const rid = entry ? flag(entry, "resourceId") : null;
+    const did = note.page ? flag(note.page, "documentId") : null;
+    const params = { type: "pin", pos };
+    const name = note.text || entry?.name || note.label || "Note";
+    params.name = String(name).slice(0, 500);
+    if (rid) params.uri = did ? `lk://resources/${rid}/docs/${did}` : `lk://resources/${rid}`;
+    return { params, pos };
+  }
+
+  async pushNoteCreate(note, scene = note.parent) {
+    if (!get(S.pushNotes) || flag(note, "featureId") || flag(note, "exclude")) return;
+    if (!flag(scene, "resourceId") || !flag(scene, "mapImage")) return;
+    // the linked entry may still be on its way to LK
+    if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
+    const { params, pos } = this.featureParams(note, scene);
+    const f = await this.client.createFeature(flag(scene, "resourceId"), flag(scene, "documentId"), params);
+    await note.update({ [`flags.${MODULE_ID}.featureId`]: f.id, [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.name`]: params.name, [`flags.${MODULE_ID}.uri`]: params.uri ?? null }, syncOpt());
+    this.E.log(`added pin "${params.name}" to LegendKeeper map "${scene.name}"`);
+  }
+
+  async pushNoteUpdate(note) {
+    const scene = note.parent;
+    const fid = flag(note, "featureId");
+    if (!fid) return this.pushNoteCreate(note, scene);
+    if (!get(S.pushNotes)) return;
+    const { params, pos } = this.featureParams(note, scene);
+    const img = flag(scene, "mapImage");
+    const patch = {};
+    if (!samePos(pos, flag(note, "pos"), img)) patch.pos = pos;
+    if ((params.uri ?? null) !== (flag(note, "uri") ?? null) && params.uri) patch.uri = params.uri;
+    if (!Object.keys(patch).length) return;
+    const rid = flag(scene, "resourceId"), did = flag(scene, "documentId");
+    let newId = fid;
+    try {
+      if (this.client.canPatch) await this.client.updateFeature(rid, did, fid, patch);
+      else {
+        const feature = (await this.client.listFeatures(rid, did)).find(f => f.id === fid);
+        if (!feature) throw new LKError(404, { code: "NOT_FOUND", message: "pin gone" }, "GET", "features");
+        newId = await this.recreateFeature(rid, did, { ...feature, ...patch });
+      }
+    } catch (err) {
+      if (err instanceof LKError && err.status === 404) { await note.update({ [`flags.${MODULE_ID}.-=featureId`]: null }, syncOpt()); return; }
+      throw err;
+    }
+    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.featureId`]: newId }, syncOpt());
+  }
+
+  /** Move a pin; without PATCH (no relay) the pin is re-created. Returns the pin's (new) id. */
+  async moveFeature(rid, did, feature, pos) {
+    if (this.client.canPatch) { await this.client.updateFeature(rid, did, feature.id, { pos }); return feature.id; }
+    return this.recreateFeature(rid, did, { ...feature, pos });
+  }
+
+  async recreateFeature(rid, did, f) {
+    const keep = ["name", "type", "pos", "uri", "parentId", "rank", "iconGlyph", "iconShape", "iconSize", "iconColor", "pinImage", "isHidden", "labelVisibility", "labelSize"];
+    const params = {};
+    for (const k of keep) if (f[k] !== undefined && f[k] !== null) params[k] = f[k];
+    if (f.isSynced && f.uri) { delete params.iconGlyph; delete params.iconColor; delete params.iconShape; delete params.iconSize; }
+    const created = await this.client.createFeature(rid, did, params);
+    await this.client.deleteFeature(rid, did, f.id);
+    return created.id;
+  }
+
+  async pushNoteDelete(noteData, scene) {
+    const fid = noteData?.flags?.[MODULE_ID]?.featureId;
+    if (!fid || !get(S.pushNotes) || !flag(scene, "resourceId")) return;
+    try { await this.client.deleteFeature(flag(scene, "resourceId"), flag(scene, "documentId"), fid); }
+    catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
+  }
+}

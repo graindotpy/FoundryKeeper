@@ -1,0 +1,15 @@
+{
+  "id": "foundrykeeper",
+  "title": "FoundryKeeper",
+  "description": "Two-way sync between Foundry VTT journals and LegendKeeper, Foundry scenes to LegendKeeper maps, and LegendKeeper map pins to Foundry map notes.",
+  "version": "0.1.0",
+  "authors": [{ "name": "graindotpy" }],
+  "compatibility": { "minimum": "13", "verified": "13.351" },
+  "esmodules": ["scripts/main.js"],
+  "styles": ["styles/foundrykeeper.css"],
+  "languages": [{ "lang": "en", "name": "English", "path": "lang/en.json" }],
+  "socket": true,
+  "url": "https://github.com/graindotpy/foundrykeeper",
+  "manifest": "https://github.com/graindotpy/foundrykeeper/releases/latest/download/module.json",
+  "download": "https://github.com/graindotpy/foundrykeeper/releases/latest/download/foundrykeeper.zip"
+}

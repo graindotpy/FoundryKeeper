@@ -1,0 +1,660 @@
+/**
+ * Two-way journal sync.
+ *
+ * Model
+ *   LK resource            <-> Foundry JournalEntry (flags.foundrykeeper.resourceId)
+ *   LK page document       <-> JournalEntryPage of type "text" (flags.foundrykeeper.documentId)
+ *   LK resource with children <-> also a Foundry Folder (flags.foundrykeeper.resourceId); its own
+ *                              content (if any) is an entry inside that folder.
+ *   Foundry folder           -> LK resource (blank) holding the folder's entries as children.
+ *
+ * Change detection
+ *   Foundry side: hooks while the sync leader is online; at start-up, page HTML hash vs the hash
+ *     recorded at the last sync, names vs recorded names, and "known" resources with no
+ *     Foundry counterpart (deleted while offline).
+ *   LK side: the resource list (names, parents, documents, deletions) every cycle, and the page
+ *     `version` (LK does not bump updatedAt for content edits), checked round-robin plus on open.
+ *
+ * Conflicts (both sides changed a page since the last sync): `conflictPolicy` decides the winner;
+ * the losing Foundry text is kept as an extra page excluded from sync.
+ */
+import { MODULE_ID, syncOpt, S, get, flags, flag } from "./settings.js";
+import {
+  blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
+} from "./convert.js";
+import { newLkId, LKError } from "./lk-client.js";
+
+const PAGE_DOC_TYPES = new Set(["page", "blank"]);
+const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
+const ARCHIVE_FOLDER = "LegendKeeper (deleted)";
+
+export class JournalSync {
+  constructor(engine) {
+    this.E = engine;
+    /** @type {Map<string, number>} documentId -> last content check time */
+    this.checked = new Map();
+    this.resources = new Map();
+  }
+
+  get client() { return this.E.client; }
+
+  // ------------------------------------------------------------ indices & scope
+
+  /** Entries / folders / pages currently linked to LK, by LK id. */
+  index() {
+    const entries = new Map(), folders = new Map(), pages = new Map();
+    for (const e of game.journal) {
+      const rid = flag(e, "resourceId");
+      if (rid) entries.set(rid, e);
+      for (const p of e.pages) { const d = flag(p, "documentId"); if (d) pages.set(d, p); }
+    }
+    for (const f of game.folders) {
+      if (f.type !== "JournalEntry") continue;
+      const rid = flag(f, "resourceId");
+      if (rid) folders.set(rid, f);
+    }
+    return { entries, folders, pages };
+  }
+
+  syncFolder() {
+    const id = get(S.syncFolderId);
+    return id ? game.folders.get(id) ?? null : null;
+  }
+
+  /** Is this Foundry entry/folder inside the synced part of the journal directory? */
+  inFoundryScope(doc) {
+    if (flag(doc, "exclude")) return false;
+    const root = this.syncFolder();
+    if (doc.documentName === "Folder") {
+      if (doc.type !== "JournalEntry") return false;
+      if (doc.name === ARCHIVE_FOLDER && !doc.folder) return false;
+      if (!root) return true;
+      if (doc.id === root.id) return false; // the sync root itself maps to the LK root
+      return doc.ancestors.some(a => a.id === root.id);
+    }
+    const folder = doc.folder;
+    if (folder && folder.name === ARCHIVE_FOLDER && !folder.folder) return false;
+    if (folder && flag(folder, "exclude")) return false;
+    if (!root) return true;
+    return !!folder && (folder.id === root.id || folder.ancestors.some(a => a.id === root.id));
+  }
+
+  /** Mention / link helpers for the converter. */
+  converterContext(idx = this.index()) {
+    return {
+      mentionUuid: (rid, did) => {
+        if (did) { const p = idx.pages.get(did); if (p) return p.uuid; }
+        return idx.entries.get(rid)?.uuid ?? null;
+      },
+      lkUrl: (rid) => this.client.appUrl(rid),
+      resourceName: rid => this.resources.get(rid)?.name,
+      resolveUuid: uuid => {
+        let doc = null;
+        try { doc = fromUuidSync(uuid, { strict: false }); } catch { doc = null; }
+        if (!doc) return null;
+        if (doc.documentName === "JournalEntry") {
+          const rid = flag(doc, "resourceId"); return rid ? { resourceId: rid } : null;
+        }
+        if (doc.documentName === "JournalEntryPage") {
+          const rid = flag(doc.parent, "resourceId"); if (!rid) return null;
+          const did = flag(doc, "documentId");
+          return did ? { resourceId: rid, documentId: did } : { resourceId: rid };
+        }
+        if (doc.documentName === "Scene") {
+          const rid = flag(doc, "resourceId"); return rid ? { resourceId: rid } : null;
+        }
+        return null;
+      },
+    };
+  }
+
+  // ------------------------------------------------------------ full reconcile
+
+  /** One full reconcile cycle. `contentBudget` = how many page versions to check this cycle. */
+  async reconcile({ contentBudget = 15, initial = false } = {}) {
+    const all = await this.client.listAllResources();
+    this.resources = new Map(all.map(r => [r.id, r]));
+    const scope = this.computeScope(all);
+    const state = this.E.state;
+    state.known ??= {};
+
+    // 1. LK structure -> Foundry (creates, renames, moves; content of new pages)
+    const created = await this.applyStructure(scope);
+
+    // 2. LK deletions -> Foundry
+    await this.applyLkDeletions(scope);
+
+    // 3. Foundry-side changes made while no sync leader was online
+    await this.pushOfflineChanges(scope, initial);
+
+    // 4. content: pages created this cycle get their content, then round-robin version checks
+    const idx = this.index();
+    const ctx = this.converterContext(idx);
+    for (const page of created) await this.pullPage(page, { ctx, force: true });
+    await this.checkContent(contentBudget, idx, ctx, new Set(created.map(p => p.id)));
+    await this.E.saveState();
+  }
+
+  /**
+   * Work out which LK resources are synced and their Foundry placement.
+   * @returns {{inScope: Map<string, object>, order: object[], children: Map<string, object[]>, rootId: string|null}}
+   */
+  computeScope(all) {
+    const byId = new Map(all.map(r => [r.id, r]));
+    const rootId = get(S.lkRootId) || null;
+    const mapsId = get(S.mapsParentId) || null;
+    const inScope = new Map();
+    const depthOf = new Map();
+    const walk = r => {
+      if (depthOf.has(r.id)) return depthOf.get(r.id);
+      let d = null;
+      if (r.id === mapsId || r.id === rootId) d = null;
+      else if ((r.parentId ?? null) === rootId) d = 0;
+      else if (r.parentId && byId.has(r.parentId)) { const pd = walk(byId.get(r.parentId)); d = pd === null ? null : pd + 1; }
+      depthOf.set(r.id, d);
+      return d;
+    };
+    for (const r of all) if (walk(r) !== null) inScope.set(r.id, r);
+    const children = new Map();
+    for (const r of inScope.values()) {
+      const pid = r.parentId ?? null;
+      if (pid && inScope.has(pid)) { if (!children.has(pid)) children.set(pid, []); children.get(pid).push(r); }
+    }
+    const order = [...inScope.values()].sort((a, b) => depthOf.get(a.id) - depthOf.get(b.id) || String(a.rank).localeCompare(String(b.rank)));
+    return { inScope, order, children, rootId, byId };
+  }
+
+  pageDocs(r) { return (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type)); }
+
+  /** Does this resource need a Foundry entry? Containers with only a blank document don't. */
+  needsEntry(r, hasKids, folder) {
+    if ((r.documents ?? []).some(d => d.type === "page")) return true;
+    // a blank container: the folder represents it (even once its children are gone)
+    return !hasKids && !folder;
+  }
+
+  async applyStructure(scope) {
+    const createdPages = [];
+    const idx = this.index();
+    const syncRoot = this.syncFolder();
+    const known = this.E.state.known;
+    const ownershipFor = r => ({ default: r.isHidden ? 0 : Number(get(S.playerOwnership) ?? 0) });
+
+    for (const r of scope.order) {
+      try { await this.applyResource(r, scope, idx, syncRoot, known, ownershipFor, createdPages); }
+      catch (err) { this.E.warn(`could not sync "${r.name}"`, err); }
+    }
+    return createdPages;
+  }
+
+  async applyResource(r, scope, idx, syncRoot, known, ownershipFor, createdPages) {
+    {
+      const kids = scope.children.get(r.id) ?? [];
+      const hasKids = kids.length > 0;
+      // parent folder = nearest ancestor with a folder
+      let parentFolder = syncRoot;
+      for (let p = r.parentId; p && scope.inScope.has(p); p = scope.inScope.get(p).parentId) {
+        const f = idx.folders.get(p); if (f) { parentFolder = f; break; }
+      }
+      // previously known but now missing in Foundry: deleted in Foundry while offline -> handled in pushOfflineChanges
+      const wasKnown = !!known[r.id];
+      let folder = idx.folders.get(r.id);
+      let entry = idx.entries.get(r.id);
+      if (wasKnown && !folder && !entry) return;
+
+      // ---- folder
+      const depth = parentFolder ? parentFolder.depth : 0;
+      if (hasKids && !folder && depth < FOLDER_MAX_DEPTH()) {
+        folder = await Folder.create({
+          name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null,
+          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+        }, syncOpt());
+        idx.folders.set(r.id, folder);
+        this.E.log(`created folder "${r.name}"`);
+      } else if (folder) {
+        await this.reconcileMeta(folder, r, parentFolder);
+      }
+
+      // ---- entry
+      if (this.needsEntry(r, hasKids, folder) || !folder) {
+        const entryFolder = folder ?? parentFolder;
+        if (!entry) {
+          entry = await JournalEntry.create({
+            name: r.name, folder: entryFolder?.id ?? null, ownership: ownershipFor(r),
+            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+          }, syncOpt());
+          idx.entries.set(r.id, entry);
+          this.E.log(`imported "${r.name}" from LegendKeeper`);
+        } else {
+          await this.reconcileMeta(entry, r, entryFolder);
+        }
+        // ---- pages
+        const docs = this.pageDocs(r);
+        const docIds = new Set(docs.map(d => d.id));
+        for (const d of docs) {
+          if (idx.pages.has(d.id)) {
+            const p = idx.pages.get(d.id);
+            if (p.parent?.id !== entry.id) continue; // moved between entries: leave it
+            if (d.name && d.name !== flag(p, "name") && d.name !== p.name) {
+              await p.update({ name: d.name, [`flags.${MODULE_ID}.name`]: d.name }, syncOpt());
+            }
+            continue;
+          }
+          const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
+            name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+            flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString("") } },
+          }], syncOpt());
+          idx.pages.set(d.id, page);
+          createdPages.push(page);
+        }
+        // pages whose LK document is gone
+        for (const p of entry.pages) {
+          const did = flag(p, "documentId");
+          if (did && !docIds.has(did)) {
+            this.E.log(`LK document of page "${p.name}" in "${entry.name}" was deleted`);
+            await this.onLkDeletedPage(p);
+          }
+        }
+      }
+      if (entry || folder) known[r.id] = 1;
+    }
+  }
+
+  /** Rename / move a linked entry or folder to match LK, unless Foundry changed it (then push). */
+  async reconcileMeta(doc, r, desiredFolder) {
+    const f = flags(doc);
+    const update = {};
+    const lkRenamed = r.name !== f.name;
+    const fRenamed = doc.name !== f.name;
+    if (lkRenamed && doc.name !== r.name) {
+      if (!fRenamed || get(S.conflictPolicy) === "lk") update.name = r.name;
+    }
+    if (lkRenamed || update.name) update[`flags.${MODULE_ID}.name`] = r.name;
+    if (!lkRenamed && fRenamed && doc.name !== r.name && this.E.canPatch("renaming LegendKeeper pages")) {
+      // renamed in Foundry while we were away
+      await this.client.updateResource(r.id, { name: doc.name });
+      r.name = doc.name;
+      update[`flags.${MODULE_ID}.name`] = doc.name;
+    }
+    const lkMoved = (r.parentId ?? null) !== (f.parentId ?? null);
+    const curFolderId = doc.documentName === "Folder" ? doc.folder?.id ?? null : doc.folder?.id ?? null;
+    const wantFolderId = desiredFolder?.id ?? null;
+    if (lkMoved) {
+      update[`flags.${MODULE_ID}.parentId`] = r.parentId ?? null;
+      if (curFolderId !== wantFolderId) update.folder = wantFolderId;
+    } else if (curFolderId !== wantFolderId) {
+      const lkParent = await this.parentResourceFor(doc);
+      if (lkParent === undefined || lkParent === (r.parentId ?? null) || lkParent === r.id) {
+        // LK placement unchanged: the Foundry folder just needs to follow (e.g. it became a container)
+        update.folder = wantFolderId;
+      } else {
+        // moved in Foundry while we were away
+        try {
+          await this.client.moveResource(r.id, lkParent);
+          update[`flags.${MODULE_ID}.parentId`] = lkParent;
+        } catch (err) { this.E.warn(`could not move "${doc.name}" in LegendKeeper`, err); }
+      }
+    }
+    if (Object.keys(update).length) await doc.update(update, syncOpt());
+  }
+
+  /**
+   * LK parent for a Foundry entry/folder, based on where it sits. Creates the LK resource of an
+   * unlinked parent folder on the way. Returns null for the LK root (or the configured root id).
+   */
+  async parentResourceFor(doc) {
+    const root = get(S.lkRootId) || null;
+    const folder = doc.folder;
+    const syncRoot = this.syncFolder();
+    if (!folder || (syncRoot && folder.id === syncRoot.id)) return root;
+    const own = flag(folder, "resourceId");
+    // An entry that is its own folder's content: its LK parent is the folder's parent.
+    if (doc.documentName === "JournalEntry" && own && own === flag(doc, "resourceId")) return this.parentResourceFor(folder);
+    if (own) return own;
+    if (!this.inFoundryScope(folder)) return root;
+    return this.pushFolderCreate(folder);
+  }
+
+  // ------------------------------------------------------------ LK deletions
+
+  async applyLkDeletions(scope) {
+    const action = get(S.lkDeleteAction);
+    const idx = this.index();
+    const known = this.E.state.known;
+    const gone = rid => !scope.inScope.has(rid);
+    for (const [rid, entry] of idx.entries) {
+      if (!gone(rid)) continue;
+      this.E.log(`"${entry.name}" was deleted in (or moved out of) LegendKeeper`);
+      delete known[rid];
+      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); continue; }
+      if (action === "delete") { await entry.delete(syncOpt()); continue; }
+      const archive = await this.archiveFolder();
+      await entry.update({ folder: archive.id, [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+    }
+    for (const [rid, folder] of idx.folders) {
+      if (!gone(rid)) continue;
+      delete known[rid];
+      if (action === "delete" && !folder.contents.length && !folder.children.length) await folder.delete(syncOpt());
+      else await folder.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+    }
+  }
+
+  async archiveFolder() {
+    let f = game.folders.find(x => x.type === "JournalEntry" && x.name === ARCHIVE_FOLDER && !x.folder);
+    if (!f) f = await Folder.create({ name: ARCHIVE_FOLDER, type: "JournalEntry", color: "#5a1a1a" }, syncOpt());
+    return f;
+  }
+
+  async onLkDeletedPage(page) {
+    const action = get(S.lkDeleteAction);
+    if (action === "delete") return page.delete(syncOpt());
+    return page.update({ [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.exclude`]: true }, syncOpt());
+  }
+
+  // ------------------------------------------------------------ Foundry offline changes
+
+  async pushOfflineChanges(scope, initial) {
+    const idx = this.index();
+    const known = this.E.state.known;
+    // deleted in Foundry while offline: known, still in LK, no entry or folder
+    for (const rid of Object.keys(known)) {
+      if (!scope.inScope.has(rid)) { delete known[rid]; continue; }
+      if (idx.entries.has(rid) || idx.folders.has(rid)) continue;
+      await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
+    }
+    // folders and entries created in Foundry while offline (and everything on the first run)
+    for (const f of game.folders) {
+      if (f.type === "JournalEntry" && !flag(f, "resourceId") && this.inFoundryScope(f)) await this.pushFolderCreate(f);
+    }
+    for (const e of game.journal) {
+      if (!this.inFoundryScope(e)) continue;
+      if (!flag(e, "resourceId")) { await this.pushEntryCreate(e); continue; }
+      for (const p of e.pages) {
+        if (p.type !== "text" || flag(p, "exclude")) continue;
+        if (!flag(p, "documentId")) await this.pushPageCreate(p);
+      }
+    }
+  }
+
+  async deleteLkResource(rid, name) {
+    const known = this.E.state.known;
+    if (get(S.foundryDeleteAction) !== "delete") { delete known[rid]; return; }
+    try {
+      await this.client.deleteResource(rid);
+      this.E.log(`deleted "${name ?? rid}" in LegendKeeper (deleted in Foundry)`);
+      delete known[rid];
+    } catch (err) {
+      if (err instanceof LKError && (err.code === "NOT_FOUND" || err.code === "ALREADY_DELETED")) { delete known[rid]; return; }
+      if (err instanceof LKError && err.code === "HAS_CHILDREN") {
+        // still has children in LK: keep it; it re-imports as a folder
+        delete known[rid];
+        this.E.log(`"${name ?? rid}" still has children in LegendKeeper, so it was not deleted there`);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  // ------------------------------------------------------------ content
+
+  async checkContent(budget, idx, ctx, skip = new Set()) {
+    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude"));
+    // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
+    const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash"));
+    const rest = pages.filter(p => !dirty.includes(p))
+      .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
+    for (const p of dirty) await this.syncPage(p, { ctx });
+    for (const p of rest.slice(0, Math.max(0, budget))) await this.syncPage(p, { ctx });
+  }
+
+  /** Compare one linked page with LK and move content whichever way is needed. */
+  async syncPage(page, { ctx } = {}) {
+    const entry = page.parent;
+    const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
+    if (!rid || !did || page.type !== "text") return;
+    ctx ??= this.converterContext();
+    let lk;
+    try { lk = await this.client.getBlocks(rid, did); }
+    catch (err) {
+      if (err instanceof LKError && err.status === 404) return; // structure pass handles deletions
+      throw err;
+    }
+    this.checked.set(did, Date.now());
+    const f = flags(page);
+    const html = page.text?.content ?? "";
+    const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
+    const lkChanged = lk.version !== f.version;
+    if (!foundryChanged && !lkChanged) {
+      if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
+      return;
+    }
+    if (lkChanged && !foundryChanged) return this.applyLk(page, lk, ctx);
+    if (foundryChanged && !lkChanged) return this.pushPage(page, { ctx, lkVersion: lk.version });
+    // both changed
+    return this.resolveConflict(page, lk, ctx);
+  }
+
+  sameAsCache(html, cachedBlocks, ctx) {
+    if (!cachedBlocks) return false;
+    const blocks = htmlToBlocks(html, { ...ctx, cache: indexBlocks(cachedBlocks) });
+    return canonicalBlocks(blocks) === canonicalBlocks(cachedBlocks);
+  }
+
+  async pullPage(page, { ctx, force = false } = {}) {
+    const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
+    if (!rid || !did) return;
+    const lk = await this.client.getBlocks(rid, did);
+    this.checked.set(did, Date.now());
+    if (force || lk.version !== flag(page, "version")) await this.applyLk(page, lk, ctx ?? this.converterContext());
+  }
+
+  async applyLk(page, lk, ctx) {
+    const html = blocksToHtml(lk.blocks, ctx);
+    await page.update({
+      "text.content": html,
+      [`flags.${MODULE_ID}.version`]: lk.version,
+      [`flags.${MODULE_ID}.blocks`]: lk.blocks,
+      [`flags.${MODULE_ID}.hash`]: hashString(html),
+    }, { ...syncOpt(), diff: false, recursive: true });
+    // Foundry may clean the HTML on save: record the hash of what was stored
+    const stored = page.text?.content ?? "";
+    if (hashString(stored) !== hashString(html)) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(stored) }, syncOpt());
+    this.E.log(`updated "${page.parent.name}${page.parent.pages.size > 1 ? " / " + page.name : ""}" from LegendKeeper`);
+  }
+
+  /** Convert a page's HTML to LK blocks, uploading local images as LK assets. */
+  async pageBlocks(page, ctx) {
+    const f = flags(page);
+    const blocks = htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
+    const urls = collectImageUrls(blocks);
+    const map = new Map();
+    for (const u of urls) map.set(u, await this.E.assetUrl(u));
+    return mapImageUrls(blocks, u => map.get(u) ?? null);
+  }
+
+  async pushPage(page, { ctx, lkVersion } = {}) {
+    const entry = page.parent;
+    const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
+    if (!rid) return this.pushEntryCreate(entry);
+    if (!did) return this.pushPageCreate(page);
+    ctx ??= this.converterContext();
+    const html = page.text?.content ?? "";
+    const f = flags(page);
+    const blocks = await this.pageBlocks(page, ctx);
+    if (f.blocks && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
+      await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
+      return;
+    }
+    let res;
+    try {
+      res = await this.client.putBlocks(rid, did, blocks, lkVersion ?? f.version ?? undefined);
+    } catch (err) {
+      if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
+        const lk = await this.client.getBlocks(rid, did);
+        return this.resolveConflict(page, lk, ctx);
+      }
+      throw err;
+    }
+    // LK assigns ids to new blocks: write them back so the next round-trip keeps them
+    const lk = res?.blocks ? res : await this.client.getBlocks(rid, did);
+    await this.applyLk(page, lk, ctx);
+    this.E.log(`pushed "${entry.name}${entry.pages.size > 1 ? " / " + page.name : ""}" to LegendKeeper`);
+  }
+
+  async resolveConflict(page, lk, ctx) {
+    const policy = get(S.conflictPolicy);
+    const entry = page.parent;
+    this.E.warn(`"${entry.name} / ${page.name}" changed in both Foundry and LegendKeeper; ${policy === "lk" ? "LegendKeeper" : "Foundry"} wins`);
+    if (policy === "foundry") {
+      await page.update({ [`flags.${MODULE_ID}.version`]: lk.version, [`flags.${MODULE_ID}.blocks`]: lk.blocks }, syncOpt());
+      return this.pushPage(page, { ctx, lkVersion: lk.version });
+    }
+    // keep the Foundry text as an excluded copy, then take LK's version
+    const stamp = new Date().toLocaleString();
+    await entry.createEmbeddedDocuments("JournalEntryPage", [{
+      name: `${page.name} (Foundry copy ${stamp})`, type: "text",
+      text: { content: page.text?.content ?? "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+      flags: { [MODULE_ID]: { exclude: true } },
+    }], syncOpt());
+    await this.applyLk(page, lk, ctx);
+  }
+
+  // ------------------------------------------------------------ Foundry -> LK pushes
+
+  async pushFolderCreate(folder) {
+    const existing = flag(folder, "resourceId");
+    if (existing) return existing;
+    if (!this.inFoundryScope(folder)) return get(S.lkRootId) || null;
+    const parentId = await this.parentResourceFor(folder);
+    const id = flag(folder, "pendingId") ?? newLkId();
+    if (!flag(folder, "pendingId")) await folder.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
+    const r = await this.createResourceIdempotent({ id, name: folder.name, ...(parentId ? { parentId } : {}), ...(get(S.createHidden) ? { isHidden: true } : {}) });
+    await folder.update({
+      [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
+      [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+    }, syncOpt());
+    this.E.state.known[r.id] = 1;
+    this.E.log(`created LegendKeeper page "${folder.name}" for folder`);
+    return r.id;
+  }
+
+  async createResourceIdempotent(params) {
+    try {
+      return await this.client.createResource(params, `fk-${params.id}`);
+    } catch (err) {
+      if (err instanceof LKError && err.code === "DUPLICATE_ID") return this.client.getResource(params.id);
+      throw err;
+    }
+  }
+
+  async pushEntryCreate(entry) {
+    if (flag(entry, "resourceId") || !this.inFoundryScope(entry)) return;
+    const ctx = this.converterContext();
+    const parentId = await this.parentResourceFor(entry);
+    const id = flag(entry, "pendingId") ?? newLkId();
+    if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
+    const pages = entry.pages.contents.filter(p => p.type === "text" && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
+    const first = pages.slice(0, 5);
+    const documents = [];
+    for (const p of first) documents.push({ type: "page", name: p.name.slice(0, 500) || "Main", blocks: await this.pageBlocks(p, ctx) });
+    const r = await this.createResourceIdempotent({
+      id, name: entry.name, ...(parentId ? { parentId } : {}),
+      ...(get(S.createHidden) ? { isHidden: true } : {}),
+      ...(documents.length ? { documents } : {}),
+    });
+    await entry.update({
+      [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
+      [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+    }, syncOpt());
+    this.E.state.known[r.id] = 1;
+    // link pages to the created documents (same order), then pull them back for block ids
+    const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
+    for (let i = 0; i < first.length && i < docs.length; i++) {
+      await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name }, syncOpt());
+      await this.pullPage(first[i], { ctx: this.converterContext(), force: true });
+    }
+    for (const p of pages.slice(5)) await this.pushPageCreate(p);
+    this.E.log(`created LegendKeeper page "${entry.name}"`);
+  }
+
+  async pushPageCreate(page) {
+    const entry = page.parent;
+    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude")) return;
+    const rid = flag(entry, "resourceId");
+    if (!rid) return this.pushEntryCreate(entry);
+    const ctx = this.converterContext();
+    // A new LK resource's default blank "Main" document is unused if no page is linked to it yet.
+    const r = await this.client.getResource(rid);
+    const linked = new Set(entry.pages.map(p => flag(p, "documentId")).filter(Boolean));
+    const blank = (r.documents ?? []).find(d => d.type === "blank" && !linked.has(d.id));
+    let docId;
+    if (blank) {
+      docId = blank.id;
+      if (page.name && page.name !== blank.name && this.client.canPatch) await this.client.updateDocument(rid, docId, { name: page.name.slice(0, 500) });
+    } else {
+      const d = await this.client.createDocument(rid, { name: page.name.slice(0, 500) || "Page", type: "page" }, `fk-${page.uuid.replace(/[^A-Za-z0-9._-]/g, "-")}`);
+      docId = d.id;
+    }
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null }, syncOpt());
+    const blocks = await this.pageBlocks(page, ctx);
+    const res = await this.client.putBlocks(rid, docId, blocks);
+    await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx);
+  }
+
+  async pushPageMeta(page) {
+    const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
+    if (!rid || !did) return;
+    if (page.name !== flag(page, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
+      await this.client.updateDocument(rid, did, { name: page.name.slice(0, 500) || "Page" });
+      await page.update({ [`flags.${MODULE_ID}.name`]: page.name }, syncOpt());
+    }
+  }
+
+  async pushPageDelete(pageData, entry) {
+    const rid = flag(entry, "resourceId"), did = pageData?.flags?.[MODULE_ID]?.documentId;
+    if (!rid || !did || get(S.foundryDeleteAction) !== "delete") return;
+    try { await this.client.deleteDocument(rid, did); this.E.log(`deleted LK document "${pageData.name}"`); }
+    catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
+  }
+
+  /** Entry or folder renamed / moved in Foundry. */
+  async pushMeta(doc) {
+    const rid = flag(doc, "resourceId");
+    if (!rid) {
+      if (!this.inFoundryScope(doc)) return;
+      return doc.documentName === "Folder" ? this.pushFolderCreate(doc) : this.pushEntryCreate(doc);
+    }
+    if (!this.inFoundryScope(doc) && !flag(doc, "exclude")) {
+      // moved out of the synced folder: unlink (keeps the LK page)
+      await doc.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+      delete this.E.state.known[rid];
+      return;
+    }
+    const update = {};
+    if (doc.name !== flag(doc, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
+      await this.client.updateResource(rid, { name: doc.name });
+      update[`flags.${MODULE_ID}.name`] = doc.name;
+      // keep a container folder and its content entry in step
+      const twin = doc.documentName === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
+        : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
+      if (twin && twin.name !== doc.name) await twin.update({ name: doc.name, [`flags.${MODULE_ID}.name`]: doc.name }, syncOpt());
+    }
+    const parent = await this.parentResourceFor(doc);
+    if (parent !== undefined && parent !== (flag(doc, "parentId") ?? null) && parent !== rid) {
+      await this.client.moveResource(rid, parent);
+      update[`flags.${MODULE_ID}.parentId`] = parent;
+    }
+    if (Object.keys(update).length) await doc.update(update, syncOpt());
+  }
+
+  async pushDelete(docData, kind) {
+    const rid = docData?.flags?.[MODULE_ID]?.resourceId;
+    if (!rid) return;
+    // the resource may still be represented by its twin (folder <-> content entry)
+    const twin = kind === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
+      : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
+    if (twin) return;
+    await this.deleteLkResource(rid, docData.name);
+    await this.E.saveState();
+  }
+}
