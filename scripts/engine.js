@@ -136,18 +136,18 @@ export class SyncEngine {
 
   // ------------------------------------------------------------ queue
 
-  enqueue(label, fn) {
+  enqueue(label, fn, { force = false } = {}) {
     this.pending++;
     this.emit();
     const run = this.chain.then(async () => {
-      if (!this.running) return;
+      if (!this.running && !force) return;
       try { return await fn(); }
       catch (err) {
         this.lastError = { t: Date.now(), msg: `${label}: ${err.message ?? err}` };
         this.warn(`${label} failed`, err);
         if (err instanceof LKError && (err.status === 401 || err.status === 402 || err.code === "WRONG_PROJECT")) {
           ui.notifications?.error(`FoundryKeeper: LegendKeeper refused the API key (${err.code}). Sync paused.`);
-          this.stop();
+          if (this.running) this.stop();
         }
       } finally { this.pending--; this.emit(); }
     });
@@ -211,6 +211,54 @@ export class SyncEngine {
     this.state.assets[src] = { id: asset.id, url: asset.url, width: asset.width, height: asset.height };
     await this.saveState();
     return this.state.assets[src];
+  }
+
+  /** Store a Blob in worlds/<world>/foundrykeeper/ and return its path. */
+  async saveToWorld(blob, filename) {
+    const FP = foundry.applications.apps.FilePicker.implementation;
+    const dir = `worlds/${game.world.id}/foundrykeeper`;
+    try { await FP.createDirectory("data", dir, {}); } catch { /* exists */ }
+    const file = new File([blob], filename, { type: blob.type });
+    const res = await FP.upload("data", dir, file, {}, { notify: false });
+    if (!res?.path) throw new Error(`upload of ${filename} to ${dir} failed`);
+    return res.path;
+  }
+
+  // ------------------------------------------------------------ one-off bulk copies
+
+  /**
+   * Copy everything one way, whether or not ongoing sync is enabled: "toLk" seeds a LegendKeeper
+   * project from this world, "fromLk" seeds this world from LegendKeeper (pages, and LK maps as
+   * new scenes). Runs in this GM's browser with its own API key.
+   */
+  async bulkCopy(direction, { journals = true, maps = true } = {}) {
+    if (!game.user.isGM) throw new Error("only a GM can run a bulk copy");
+    if (!this.isConfigured()) throw new Error("connect a LegendKeeper project first");
+    if (!this.client) this.client = this.makeClient();
+    if (!this.running) {
+      this.state = foundry.utils.deepClone(get(S.state) ?? {});
+      if (this.state.projectId && this.state.projectId !== get(S.projectId)) this.state = {};
+      this.state.projectId = get(S.projectId);
+    }
+    return this.enqueue(`copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"}`, async () => {
+      const out = {};
+      this.log(`bulk copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"} started`);
+      if (direction === "toLk") {
+        if (journals) Object.assign(out, await this.journals.bulkToLk());
+        if (maps) Object.assign(out, await this.maps.bulkToLk());
+      } else {
+        let scope;
+        if (journals) { const r = await this.journals.bulkFromLk(); scope = r.scope; out.entries = r.entries; }
+        if (maps) {
+          scope ??= this.journals.computeScope(await this.client.listAllResources());
+          Object.assign(out, await this.maps.importLkMaps(scope));
+        }
+      }
+      await this.saveState();
+      this.lastSync = Date.now();
+      this.log(`bulk copy finished: ${Object.entries(out).map(([k, v]) => `${v} ${k}`).join(", ")}`);
+      return out;
+    }, { force: true });
   }
 
   // ------------------------------------------------------------ Foundry hooks

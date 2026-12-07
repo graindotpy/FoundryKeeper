@@ -117,6 +117,64 @@ export class MapSync {
     }
   }
 
+  // ------------------------------------------------------------ one-off bulk copies
+
+  /** Every syncable scene -> LK map, then every note on those scenes -> LK pin. */
+  async bulkToLk() {
+    let maps = 0;
+    for (const scene of game.scenes) {
+      if (!this.isSyncable(scene)) continue;
+      await this.pushScene(scene);
+      if (flag(scene, "mapImage")) { await this.syncPins(scene); maps++; }
+    }
+    return { maps };
+  }
+
+  /**
+   * Every LK map document in scope that no scene is linked to -> a new Foundry scene, with the map
+   * image copied into the world folder and its pins as notes. The scene is then linked like any
+   * Foundry-made one (renames and notes keep syncing; the image isn't re-uploaded).
+   */
+  async importLkMaps(scope) {
+    const linked = new Set(game.scenes.map(s => flag(s, "documentId")).filter(Boolean));
+    const idx = this.E.journals.index();
+    let created = 0;
+    for (const r of scope.inScope.values()) {
+      const mapDocs = (r.documents ?? []).filter(d => d.type === "map");
+      for (const d of mapDocs) {
+        if (linked.has(d.id)) continue;
+        try {
+          const doc = await this.client.getDocument(r.id, d.id);
+          const mi = doc.mapImage;
+          if (!mi?.url) { this.E.log(`skipped LK map "${r.name}" (no single image; tiled maps aren't supported)`); continue; }
+          const blob = await this.client.downloadAsset(mi.url);
+          const ext = (blob.type.split("/")[1] || "webp").replace("jpeg", "jpg");
+          const src = await this.E.saveToWorld(blob, `${slug(r.name)}-${d.id}.${ext}`);
+          const name = mapDocs.length > 1 ? `${r.name} – ${d.name}` : r.name;
+          const scene = await Scene.create({
+            name, width: mi.width, height: mi.height, padding: 0,
+            background: { src },
+            journal: idx.entries.get(r.id)?.id ?? null,
+            flags: { [MODULE_ID]: {
+              resourceId: r.id, documentId: d.id, name, bgSrc: src,
+              mapImage: { width: mi.width, height: mi.height, bounds: mi.bounds, url: mi.url },
+            } },
+          }, syncOpt());
+          await this.syncPins(scene);
+          created++;
+          this.E.log(`imported LK map "${name}" as a scene`);
+        } catch (err) {
+          if (err instanceof LKError && err.code === "RELAY_REQUIRED") {
+            this.E.warn("importing LegendKeeper maps needs the relay (LK map images can't be downloaded by browsers directly)");
+            return { scenes: created };
+          }
+          this.E.warn(`could not import LK map "${r.name}"`, err);
+        }
+      }
+    }
+    return { scenes: created };
+  }
+
   // ------------------------------------------------------------ pins <-> notes
 
   /** Scene rectangle the background image fills. */
@@ -306,4 +364,8 @@ export class MapSync {
     try { await this.client.deleteFeature(flag(scene, "resourceId"), flag(scene, "documentId"), fid); }
     catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
   }
+}
+
+function slug(s) {
+  return String(s).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "map";
 }

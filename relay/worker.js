@@ -5,6 +5,8 @@
  * renames, map images and pin moves need PATCH. This Worker forwards requests to
  * https://www.legendkeeper.com/api/v3 unchanged and answers CORS for the Foundry origins listed in
  * ALLOWED_ORIGINS (comma-separated). It stores nothing: the caller's own API key is passed through.
+ * GET /asset?url=https://assets.legendkeeper.com/... returns an LK image with CORS headers (LK's
+ * asset host sends none), for importing LK maps as Foundry scenes.
  */
 const UPSTREAM = "https://www.legendkeeper.com";
 const PASS_HEADERS = ["authorization", "content-type", "if-match", "idempotency-key", "x-request-id"];
@@ -27,6 +29,16 @@ export default {
 
     if (url.pathname === "/" || url.pathname === "/health") {
       return new Response("FoundryKeeper relay: forwards /api/v3/* to LegendKeeper.\n", { headers: { "content-type": "text/plain", ...cors } });
+    }
+    if (url.pathname === "/asset") {
+      if (!ok) return new Response("origin not allowed", { status: 403, headers: cors });
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      const target = url.searchParams.get("url") ?? "";
+      if (!/^https:\/\/assets\.legendkeeper\.com\/[^?#]+$/.test(target)) return new Response("only LegendKeeper asset URLs", { status: 400, headers: cors });
+      const up = await fetch(target);
+      const h = new Headers(cors);
+      h.set("content-type", up.headers.get("content-type") ?? "application/octet-stream");
+      return new Response(up.body, { status: up.status, headers: h });
     }
     if (!url.pathname.startsWith("/api/v3/")) return new Response("Not found", { status: 404, headers: cors });
     if (!ok) return new Response(JSON.stringify({ code: "FORBIDDEN", message: `origin ${origin || "(none)"} is not allowed` }), { status: 403, headers: { "content-type": "application/json", ...cors } });

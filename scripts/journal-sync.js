@@ -135,6 +135,47 @@ export class JournalSync {
     await this.E.saveState();
   }
 
+  // ------------------------------------------------------------ one-off bulk copies
+
+  /** Copy every in-scope Foundry folder, entry and text page to LK. Imports nothing from LK. */
+  async bulkToLk() {
+    const all = await this.client.listAllResources();
+    this.resources = new Map(all.map(r => [r.id, r]));
+    const scope = this.computeScope(all);
+    this.E.state.known ??= {};
+    await this.pushOfflineChanges(scope, true, { deletions: false });
+    const idx = this.index();
+    await this.checkContent(0, idx, this.converterContext(idx));
+    await this.E.saveState();
+    return { entries: game.journal.filter(e => flag(e, "resourceId")).length };
+  }
+
+  /** Copy every in-scope LK page into Foundry. Pushes nothing to LK and deletes nothing. */
+  async bulkFromLk() {
+    const all = await this.client.listAllResources();
+    this.resources = new Map(all.map(r => [r.id, r]));
+    const scope = this.computeScope(all);
+    this.E.state.known ??= {};
+    // re-import pages that were deleted in Foundry earlier rather than treating them as deletions
+    for (const rid of scope.inScope.keys()) delete this.E.state.known[rid];
+    await this.applyStructure(scope);
+    const idx = this.index();
+    const ctx = this.converterContext(idx);
+    for (const page of idx.pages.values()) {
+      if (flag(page, "exclude") || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
+      const f = flags(page);
+      if (f.version && hashString(page.text?.content ?? "") === f.hash) {
+        await this.pullPage(page, { ctx });           // unchanged in Foundry: take LK's latest
+      } else if (!f.version) {
+        await this.pullPage(page, { ctx, force: true }); // new page
+      } else {
+        await this.syncPage(page, { ctx });           // edited in Foundry: the conflict policy decides
+      }
+    }
+    await this.E.saveState();
+    return { scope, entries: idx.entries.size };
+  }
+
   /**
    * Work out which LK resources are synced and their Foundry placement.
    * @returns {{inScope: Map<string, object>, order: object[], children: Map<string, object[]>, rootId: string|null}}
@@ -353,11 +394,11 @@ export class JournalSync {
 
   // ------------------------------------------------------------ Foundry offline changes
 
-  async pushOfflineChanges(scope, initial) {
+  async pushOfflineChanges(scope, initial, { deletions = true } = {}) {
     const idx = this.index();
     const known = this.E.state.known;
     // deleted in Foundry while offline: known, still in LK, no entry or folder
-    for (const rid of Object.keys(known)) {
+    for (const rid of deletions ? Object.keys(known) : []) {
       if (!scope.inScope.has(rid)) { delete known[rid]; continue; }
       if (idx.entries.has(rid) || idx.folders.has(rid)) continue;
       await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);

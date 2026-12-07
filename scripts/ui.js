@@ -17,6 +17,8 @@ export class FoundryKeeperConfig extends ApplicationV2 {
     actions: {
       test: FoundryKeeperConfig.#onTest,
       syncNow: FoundryKeeperConfig.#onSyncNow,
+      copyToLk: FoundryKeeperConfig.#onCopyToLk,
+      copyFromLk: FoundryKeeperConfig.#onCopyFromLk,
     },
   };
 
@@ -51,6 +53,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
       syncFolderId: get(S.syncFolderId),
       relayUrl: get(S.relayUrl),
       enabled: get(S.enabled),
+      configured: engine.isConfigured(),
       status: engine.status(),
       folders: game.folders.filter(f => f.type === "JournalEntry").map(f => ({ id: f.id, name: "· ".repeat(f.depth - 1) + f.name })),
     };
@@ -90,6 +93,14 @@ export class FoundryKeeperConfig extends ApplicationV2 {
         <div class="form-group"><label>Sync enabled</label>
           <div class="form-fields"><input type="checkbox" name="enabled"${ctx.enabled ? " checked" : ""}></div>
           <p class="hint">The first sync imports every LegendKeeper page in scope and uploads every Foundry journal and scene in scope. More options are in Configure Settings → FoundryKeeper.</p></div>
+      </section>
+      <section class="fk-section">
+        <h3>One-off copy</h3>
+        <p class="hint">Copy everything in scope one way, whether or not ongoing sync is on: use it to start a new LegendKeeper project from this world, or a new world from LegendKeeper. Already-linked items aren't duplicated. Copying from LegendKeeper also turns its maps into new scenes (needs the relay).</p>
+        <div class="fk-copy-buttons">
+          <button type="button" data-action="copyToLk"${ctx.configured ? "" : " disabled"}><i class="fa-solid fa-upload"></i> Foundry → LegendKeeper</button>
+          <button type="button" data-action="copyFromLk"${ctx.configured ? "" : " disabled"}><i class="fa-solid fa-download"></i> LegendKeeper → Foundry</button>
+        </div>
       </section>
       <section class="fk-section fk-status">
         <h3>Status</h3>
@@ -137,6 +148,27 @@ export class FoundryKeeperConfig extends ApplicationV2 {
       this.message = `Could not connect: ${err.message}`;
     }
     this.render();
+  }
+
+  static async #onCopyToLk() {
+    const ok = await foundry.applications.api.DialogV2.confirm({
+      window: { title: "Copy Foundry → LegendKeeper" },
+      content: "<p>Create LegendKeeper pages for every journal entry and folder in scope that isn't linked yet, LegendKeeper maps for every scene with an image background, and pins for their map notes. Nothing is imported from LegendKeeper and nothing is deleted.</p>",
+    });
+    if (ok) FoundryKeeperConfig.#report(await game.foundrykeeper.importToLegendKeeper());
+  }
+
+  static async #onCopyFromLk() {
+    const ok = await foundry.applications.api.DialogV2.confirm({
+      window: { title: "Copy LegendKeeper → Foundry" },
+      content: "<p>Create journal entries for every LegendKeeper page in scope that isn't linked yet and refresh linked ones, and create a scene for every LegendKeeper map (with its pins as notes). Nothing is sent to LegendKeeper and nothing is deleted.</p>",
+    });
+    if (ok) FoundryKeeperConfig.#report(await game.foundrykeeper.importFromLegendKeeper());
+  }
+
+  static #report(out) {
+    if (!out) return ui.notifications.error("FoundryKeeper: the copy failed; see the log in the FoundryKeeper window.");
+    ui.notifications.info(`FoundryKeeper: copy finished (${Object.entries(out).map(([k, v]) => `${v} ${k}`).join(", ")}).`);
   }
 
   static async #onSyncNow() {

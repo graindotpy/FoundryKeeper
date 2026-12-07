@@ -26,6 +26,10 @@ function init() {
       if (SyncEngine.leader()) { game.socket.emit(SOCKET, { type: "syncNow" }); ui.notifications.info("FoundryKeeper: asked the sync leader to sync."); }
       else ui.notifications.warn("FoundryKeeper: no GM with a LegendKeeper API key is online.");
     },
+    /** One-off copy of everything in scope from Foundry to LegendKeeper (journals, scenes, notes). */
+    importToLegendKeeper(options) { return engine.bulkCopy("toLk", options); },
+    /** One-off copy of everything in scope from LegendKeeper to Foundry (pages, and maps as scenes). */
+    importFromLegendKeeper(options) { return engine.bulkCopy("fromLk", options); },
     /** Pull/push one journal entry straight away. */
     syncEntry(entry) {
       if (!engine.running) return this.syncNow();

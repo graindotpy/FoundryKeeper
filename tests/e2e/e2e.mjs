@@ -3,11 +3,13 @@
  * Drives a Chromium tab over CDP (playwright-core), logs in as a GM, and checks both sides.
  *
  * Env: CDP_URL (http://<ip>:9223), FOUNDRY_URL, FOUNDRY_WORLD (must match the active world),
- *      FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT
+ *      FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT, RELAY_URL (a relay the browser can reach),
+ *      ONLY (optional comma-separated step ids, e.g. configure,bulk-to-lk)
  * Never point this at a real campaign: it creates and deletes journals, scenes and LK pages.
  */
 import { chromium } from "playwright-core";
 import { readFileSync } from "node:fs";
+import { deflateSync, crc32 } from "node:zlib";
 import assert from "node:assert/strict";
 
 const env = k => { const v = process.env[k]; if (!v) throw new Error(`set ${k}`); return v; };
@@ -27,6 +29,14 @@ const lk = async (method, path, body) => {
 };
 const lkList = async () => { const out = []; let c; do { const r = await lk("GET", `/resources?limit=100${c ? `&cursor=${c}` : ""}`); out.push(...r.data); c = r.hasMore ? r.nextCursor : null; } while (c); return out; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/** A w x h gradient PNG, for test map images. */
+function testPng(w = 512, h = 384) {
+  const rows = [];
+  for (let y = 0; y < h; y++) { const row = Buffer.alloc(1 + w * 3); for (let x = 0; x < w; x++) row.set([x * 255 / w, y * 255 / h, 120], 1 + x * 3); rows.push(row); }
+  const chunk = (t, d) => { const len = Buffer.alloc(4); len.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc32(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+}
 
 const status = await (await fetch(`${FOUNDRY}/api/status`)).json();
 if (status.world !== WORLD) throw new Error(`active world is ${status.world}, expected ${WORLD}`);
@@ -333,6 +343,60 @@ try {
     await syncNow();
     const after = await ev(() => game.foundrykeeper.engine.client.stats.writes);
     assert.equal(after - before, 0, "no LK writes when nothing changed");
+  });
+
+  await step("bulk-to-lk: one-off copy Foundry → LK with ongoing sync off", async () => {
+    await ev(async () => { await game.settings.set("foundrykeeper", "enabled", false); await game.foundrykeeper.engine.refresh(); });
+    await page.waitForFunction(() => !game.foundrykeeper.engine.running, null, { timeout: 10000 });
+    await ev(async () => {
+      const f = await Folder.create({ name: "FK Bulk Folder", type: "JournalEntry" });
+      const e = await JournalEntry.create({ name: "FK Bulk Foundry Lore", folder: f.id, pages: [{ name: "Lore", type: "text", text: { content: "<p>Old Foundry lore.</p>" } }] });
+      const s = await Scene.create({ name: "FK Bulk Scene", width: 3840, height: 1920, padding: 0, background: { src: "nue/defaultscene/fvtt-background.webp" } });
+      await s.createEmbeddedDocuments("Note", [{ x: 1000, y: 500, entryId: e.id }]);
+    });
+    await sleep(1500);
+    assert.ok(!(await entryByName("FK Bulk Foundry Lore")).flags?.resourceId, "sync is off, so nothing was pushed yet");
+    const out = await ev(() => game.foundrykeeper.importToLegendKeeper());
+    assert.ok(out, "copy returned a result");
+    const e = await entryByName("FK Bulk Foundry Lore");
+    const folderRid = await ev(() => game.folders.getName("FK Bulk Folder").flags.foundrykeeper?.resourceId);
+    const r = await lk("GET", `/resources/${e.flags.resourceId}`);
+    assert.equal(r.parentId, folderRid);
+    const sf = await ev(() => game.scenes.getName("FK Bulk Scene").flags.foundrykeeper);
+    assert.ok(sf?.mapImage, "scene has an LK map with an image");
+    const feats = (await lk("GET", `/resources/${sf.resourceId}/docs/${sf.documentId}/features`)).data;
+    assert.equal(feats.length, 1);
+    assert.equal(feats[0].linkedResourceId, e.flags.resourceId);
+  });
+
+  await step("bulk-from-lk: one-off copy LK → Foundry, including LK maps as scenes", async () => {
+    const lore = await lk("POST", "/resources", { name: "FK Bulk LK Lore", documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "LK-born lore." }] }] }] });
+    // an LK map with an uploaded image and a pin
+    const png = testPng();
+    const up = await lk("POST", "/assets/uploads", { contentType: "image/png", contentLength: png.length });
+    const put = await fetch(up.uploadUrl, { method: "PUT", headers: up.headers, body: png });
+    assert.ok(put.ok, "S3 upload");
+    const asset = await lk("POST", "/assets/images", { uploadKey: up.uploadKey, name: "fk-bulk-map.png" });
+    const map = await lk("POST", "/resources", { name: "FK Bulk LK Map", documents: [{ type: "map", name: "Map" }] });
+    const doc = await lk("PATCH", `/resources/${map.id}/docs/${map.documents[0].id}`, { mapImage: { assetId: asset.id } });
+    const [[s0, w0], [n0, e0]] = doc.mapImage.bounds;
+    const pos = [n0 - 100 * (n0 - s0) / doc.mapImage.height, w0 + 300 * (e0 - w0) / doc.mapImage.width];
+    await lk("POST", `/resources/${map.id}/docs/${map.documents[0].id}/features`, { type: "pin", name: "Lore pin", pos, uri: `lk://resources/${lore.id}` });
+    const out = await ev(() => game.foundrykeeper.importFromLegendKeeper());
+    assert.ok(out?.scenes >= 1, JSON.stringify(out));
+    const e = await entryByName("FK Bulk LK Lore");
+    assert.match(e.pages[0].html, /LK-born lore/);
+    const sc = await ev(() => { const s = game.scenes.getName("FK Bulk LK Map"); return s && { src: s.background.src, w: s.width, h: s.height,
+      notes: s.notes.map(n => ({ x: n.x - s.dimensions.sceneX, y: n.y - s.dimensions.sceneY, entryId: n.entryId })) }; });
+    assert.ok(sc, "scene created");
+    assert.match(sc.src, /^worlds\/[^/]+\/foundrykeeper\//);
+    assert.deepEqual([sc.w, sc.h], [doc.mapImage.width, doc.mapImage.height]);
+    assert.deepEqual(sc.notes, [{ x: 300, y: 100, entryId: e.id }]);
+    const ok = await ev(async src => (await fetch(src)).ok, sc.src);
+    assert.ok(ok, "map image is served by Foundry");
+    // nothing new went back to LK as a duplicate map
+    const all = await lkList();
+    assert.equal(all.filter(r => r.name === "FK Bulk LK Map").length, 1);
   });
 } finally {
   console.log("\nResults:");

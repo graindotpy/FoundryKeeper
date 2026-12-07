@@ -26,6 +26,16 @@ http.createServer(async (req, res) => {
   const send = (status, body, type = "application/json") => { res.writeHead(status, { "content-type": type, ...cors }); res.end(body); };
   const path = req.url ?? "/";
   if (path === "/" || path === "/health") return send(200, "FoundryKeeper relay: forwards /api/v3/* to LegendKeeper.\n", "text/plain");
+  if (path.startsWith("/asset?")) {
+    if (!ok) return send(403, "origin not allowed", "text/plain");
+    const target = new URL(path, "http://x").searchParams.get("url") ?? "";
+    if (!/^https:\/\/assets\.legendkeeper\.com\/[^?#]+$/.test(target)) return send(400, "only LegendKeeper asset URLs", "text/plain");
+    try {
+      const up = await fetch(target);
+      res.writeHead(up.status, { ...cors, "content-type": up.headers.get("content-type") ?? "application/octet-stream" });
+      return res.end(Buffer.from(await up.arrayBuffer()));
+    } catch (err) { return send(502, `could not fetch asset: ${err.message}`, "text/plain"); }
+  }
   if (!path.startsWith("/api/v3/")) return send(404, "Not found", "text/plain");
   if (!ok) return send(403, JSON.stringify({ code: "FORBIDDEN", message: `origin ${origin || "(none)"} is not allowed` }));
   if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }

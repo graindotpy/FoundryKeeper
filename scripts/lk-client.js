@@ -30,7 +30,8 @@ export class LKClient {
   constructor({ apiKey, projectId, relayUrl, fetch: f, readGapMs = 220, writeGapMs = 560 } = {}) {
     this.apiKey = apiKey;
     // LK's CORS allows every method but PATCH; PATCH goes through a relay (see relay/) when one is set.
-    this.relayBase = relayUrl ? relayUrl.replace(/\/+$/, "") + "/api/v3" : null;
+    this.relayRoot = relayUrl ? relayUrl.replace(/\/+$/, "") : null;
+    this.relayBase = this.relayRoot ? this.relayRoot + "/api/v3" : null;
     this.projectId = projectId;
     this._fetch = f ?? globalThis.fetch.bind(globalThis);
     this.readGapMs = readGapMs;
@@ -175,6 +176,22 @@ export class LKClient {
     const res = await this._fetch(up.uploadUrl, { method: up.method || "PUT", headers: up.headers, body: blob, signal: AbortSignal.timeout(300000) });
     if (!res.ok) throw new LKError(res.status, { message: "image upload to storage failed" }, "PUT", "uploadUrl");
     return this.post(this.p("/assets/images"), { uploadKey: up.uploadKey, name: String(name || "image").slice(0, 200) });
+  }
+
+  /**
+   * Download an LK asset (image). assets.legendkeeper.com sends no CORS headers, so browsers fetch
+   * through the relay's /asset endpoint.
+   */
+  async downloadAsset(url) {
+    if (!/^https:\/\/assets\.legendkeeper\.com\//.test(url)) throw new Error(`not an LK asset URL: ${url}`);
+    let target = url;
+    if (typeof window !== "undefined") {
+      if (!this.relayRoot) throw new LKError(0, { code: "RELAY_REQUIRED", message: "downloading LK images needs the relay" }, "GET", url);
+      target = `${this.relayRoot}/asset?url=${encodeURIComponent(url)}`;
+    }
+    const res = await this._fetch(target, { signal: AbortSignal.timeout(300000) });
+    if (!res.ok) throw new LKError(res.status, { message: "asset download failed" }, "GET", url);
+    return res.blob();
   }
 
   appUrl(resourceId, documentId) {

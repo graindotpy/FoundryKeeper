@@ -6,6 +6,8 @@ A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](http
 - **Scenes become LegendKeeper maps (one way).** Each scene with an image background gets a LegendKeeper map with that image. Renaming the scene or changing its background updates the map. Nothing on the LegendKeeper map changes the scene, except pins:
 - **Pins become map notes.** A pin on a scene's LegendKeeper map appears on the scene as a map note, linked to the synced journal entry for the page the pin points at. Notes you add on the scene go back to LegendKeeper as pins, and moving either moves the other.
 
+- **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
+
 ## How it works
 
 ```
@@ -17,7 +19,7 @@ Foundry (GM's browser)                                    LegendKeeper
 
 - The sync runs in one GM's browser: the active GM with the lowest user id among GMs who saved a LegendKeeper API key. Foundry fires document hooks on every client, so that browser sees changes made by anyone. If no such GM is online, nothing syncs; changes made meanwhile on either side are picked up when one logs in.
 - The API key is stored per browser (a client setting), never in the world, so players can't read it.
-- LegendKeeper's API answers CORS for browsers, so the module calls it directly. **Except PATCH:** LegendKeeper's CORS headers leave it out, and renames, map images and pin moves need it. The [relay](relay/) forwards requests to the LegendKeeper API unchanged and adds the missing CORS header. It stores nothing. Without a relay, journals still sync both ways, pins still sync (moves re-create the pin), but renames don't reach LegendKeeper and scene maps get no image.
+- LegendKeeper's API answers CORS for browsers, so the module calls it directly. **Except PATCH:** LegendKeeper's CORS headers leave it out, and renames, map images and pin moves need it. The [relay](relay/) forwards requests to the LegendKeeper API unchanged and adds the missing CORS header. It also serves LegendKeeper images to the browser (`/asset?url=`), which the LegendKeeper → Foundry map copy needs. It stores nothing. Without a relay, journals still sync both ways, pins still sync (moves re-create the pin), but renames don't reach LegendKeeper and scene maps get no image.
 - LegendKeeper has no change feed and doesn't bump `updatedAt` for content edits, so the module polls: the resource list every cycle (names, tree, documents, deletions), and each page's content `version` a few pages per cycle, plus immediately when you open a synced journal entry.
 
 ### Mapping
@@ -54,6 +56,15 @@ If a page changed on both sides since the last sync, the "When a page changed in
 
 The first sync imports every LegendKeeper page in scope and uploads every Foundry journal entry and scene in scope. Try it on a copy of your world first.
 
+### One-off copies
+
+The settings window has two buttons that copy everything in scope one way, whether or not ongoing sync is enabled. Items already linked aren't duplicated, and nothing is deleted.
+
+- **Foundry → LegendKeeper**: a LegendKeeper page for every unlinked journal entry and folder (keeping the folder tree), a map for every scene with an image background, and a pin for every map note on those scenes. Use it to seed a new LegendKeeper project from an existing world.
+- **LegendKeeper → Foundry**: a journal entry for every unlinked page (and the latest content for linked ones), and a new scene for every LegendKeeper map, with the map image saved under `worlds/<world>/foundrykeeper/` and its pins as notes. Those scenes stay linked to their LegendKeeper maps afterwards, like scenes made in Foundry. Downloading map images needs the relay (LegendKeeper's image host sends no CORS headers); tiled legacy maps without a single image are skipped.
+
+From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundrykeeper.importFromLegendKeeper()`, each taking `{ journals, maps }` to limit what's copied.
+
 ### Settings (Configure Settings → FoundryKeeper)
 
 - Check LegendKeeper every N seconds (default 30)
@@ -86,7 +97,7 @@ npm test                  # converter + coordinate unit tests (node:test, linked
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (23 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (25 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 Code map:
 
