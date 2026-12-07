@@ -100,7 +100,7 @@ npm test                  # converter + coordinate unit tests (node:test, linked
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (33 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (36 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 Code map:
 

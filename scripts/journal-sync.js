@@ -299,6 +299,7 @@ export class JournalSync {
         // ---- pages
         const docs = this.pageDocs(r);
         const docIds = new Set(docs.map(d => d.id));
+        const knownDocs = (this.E.state.knownDocs ??= {});
         for (const d of docs) {
           if (idx.pages.has(d.id)) {
             const p = idx.pages.get(d.id);
@@ -306,17 +307,28 @@ export class JournalSync {
             if (d.name && d.name !== flag(p, "name") && d.name !== p.name) {
               await p.update({ name: d.name, [`flags.${MODULE_ID}.name`]: d.name }, syncOpt());
             }
+            knownDocs[d.id] = 1;
             continue;
           }
-          // a document hidden in LK (GM-only) becomes a page players can't see, whatever the entry allows
-          let docHidden = false;
-          try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = false; }
+          // linked before but its page is gone: deleted in Foundry while no sync leader was online
+          if (knownDocs[d.id] && !this.E.pullOnly) {
+            delete knownDocs[d.id];
+            if (get(S.foundryDeleteAction) === "delete") {
+              await this.pushPageDelete({ name: d.name, flags: { [MODULE_ID]: { documentId: d.id } } }, entry);
+              continue;
+            }
+          }
+          // a document hidden in LK (GM-only) becomes a page players can't see, whatever the entry
+          // allows; if its visibility can't be read, fail closed (GM-only until a later check says otherwise)
+          let docHidden;
+          try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = true; }
           const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
             name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
             ...(docHidden ? { ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE } } : {}),
             flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString(""), docHidden } },
           }], syncOpt());
           idx.pages.set(d.id, page);
+          knownDocs[d.id] = 1;
           createdPages.push(page);
         }
         // pages whose LK document is gone
@@ -457,7 +469,8 @@ export class JournalSync {
       if (!gone(rid)) continue;
       delete known[rid];
       if (action === "delete" && !folder.contents.length && !folder.children.length) await folder.delete(syncOpt());
-      else await folder.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+      // kept in Foundry: exclude it, or the offline-create pass would upload it again as new
+      else await folder.update({ [`flags.${MODULE_ID}.-=resourceId`]: null, [`flags.${MODULE_ID}.exclude`]: true }, syncOpt());
     }
   }
 
@@ -468,6 +481,7 @@ export class JournalSync {
   }
 
   async onLkDeletedPage(page) {
+    if (this.E.state.knownDocs) delete this.E.state.knownDocs[flag(page, "documentId")];
     const action = get(S.lkDeleteAction);
     if (action === "delete") return page.delete(syncOpt());
     return page.update({ [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.exclude`]: true }, syncOpt());
@@ -723,6 +737,7 @@ export class JournalSync {
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
     for (let i = 0; i < first.length && i < docs.length; i++) {
       await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name }, syncOpt());
+      (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
       await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
     }
     for (const p of pages.slice(5)) await this.pushPageCreate(p);
@@ -748,6 +763,7 @@ export class JournalSync {
       docId = d.id;
     }
     await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null }, syncOpt());
+    (this.E.state.knownDocs ??= {})[docId] = 1;
     const html = page.text?.content ?? "";
     const blocks = await this.pageBlocks(page, ctx);
     const res = await this.client.putBlocks(rid, docId, blocks);
@@ -765,6 +781,7 @@ export class JournalSync {
 
   async pushPageDelete(pageData, entry) {
     const rid = flag(entry, "resourceId"), did = pageData?.flags?.[MODULE_ID]?.documentId;
+    if (did && this.E.state.knownDocs) delete this.E.state.knownDocs[did];
     if (!rid || !did || get(S.foundryDeleteAction) !== "delete") return;
     try { await this.client.deleteDocument(rid, did); this.E.log(`deleted LK document "${pageData.name}"`); }
     catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }

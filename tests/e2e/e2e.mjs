@@ -411,6 +411,43 @@ try {
     assert.equal(await ev(() => game.foundrykeeper.engine.pending), 0);
   });
 
+
+  await step("fail-closed: a page whose LK visibility can't be read imports GM-only", async () => {
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 2));
+    await ev(() => { const c = game.foundrykeeper.engine.client; c.getDocument = async () => { throw new Error("simulated outage"); }; });
+    await lk("POST", "/resources", { name: "FK E2E Murky", documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Unknown visibility." }] }] }] });
+    await syncNow();
+    assert.equal(await ev(() => game.journal.getName("FK E2E Murky").pages.contents[0].ownership.default), 0);
+    await ev(() => { delete game.foundrykeeper.engine.client.getDocument; });
+    await syncNow();
+    assert.equal(await ev(() => game.journal.getName("FK E2E Murky").pages.contents[0].ownership.default), -1, "access restored once visibility is confirmed");
+    await ev(() => game.settings.set("foundrykeeper", "playerOwnership", 0));
+  });
+
+  await step("folder-retained: deleting an LK container doesn't re-create it from the kept folder", async () => {
+    const duchy = await lk("POST", "/resources", { name: "FK E2E Duchy" });
+    await lk("POST", "/resources", { name: "FK E2E Hamlet", parentId: duchy.id, documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Tiny." }] }] }] });
+    await syncNow();
+    assert.ok(await ev(() => !!game.folders.getName("FK E2E Duchy")));
+    await lk("DELETE", `/resources/${duchy.id}?cascade=true`);
+    await syncNow();
+    await syncNow();
+    const all = await lkList();
+    assert.equal(all.filter(r => r.name === "FK E2E Duchy").length, 0);
+  });
+
+  await step("offline-page-delete: a page deleted in Foundry while offline is deleted in LK", async () => {
+    const two = await entryByName("FK E2E Two Tabs");
+    const pub = two.pages.find(p => p.name === "Public");
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(id => game.journal.getName("FK E2E Two Tabs").pages.get(id).delete(), pub.id);
+    await ev(() => game.foundrykeeper.engine.start());
+    await idle();
+    const r = await lk("GET", `/resources/${two.flags.resourceId}`);
+    assert.ok(!r.documents.some(d => d.id === pub.flags.documentId), "deleted in LK");
+    assert.ok(!(await entryByName("FK E2E Two Tabs")).pages.some(p => p.name === "Public"), "not re-created in Foundry");
+  });
+
   await step("exclude: an excluded entry stops syncing both ways", async () => {
     const e = await entryByName("FK E2E Rumour");
     await ev(() => game.journal.getName("FK E2E Rumour").setFlag("foundrykeeper", "exclude", true));
