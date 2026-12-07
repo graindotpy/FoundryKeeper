@@ -175,6 +175,42 @@ try {
     assert.equal(c.folder, "FK E2E Kingdom");
   });
 
+  await step("order: page order within a folder follows LK, and Foundry reorders go to LK", async () => {
+    const parent = await lk("POST", "/resources", { name: "FK E2E Order" });
+    const kids = [];
+    for (const n of ["A", "B", "C"]) kids.push(await lk("POST", "/resources", { name: `FK E2E Order ${n}`, parentId: parent.id, documents: [{ type: "page", blocks: [] }] }));
+    const foundryOrder = () => ev(() => game.folders.find(f => f.flags.foundrykeeper?.resourceId && f.name === "FK E2E Order")
+      .contents.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)).map(e => e.name.replace("FK E2E Order ", "")));
+    const lkOrder = async () => (await lk("GET", `/resources?parentId=${parent.id}&limit=100`)).data
+      .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(r => r.name.replace("FK E2E Order ", ""));
+    try {
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["A", "B", "C"], "imported in LK order");
+      // reorder in LK: C first
+      await lk("POST", `/resources/${kids[2].id}/move`, { before: kids[0].id });
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["C", "A", "B"], "LK reorder reaches Foundry");
+      // reorder in Foundry: B to the top (as a sidebar drag does)
+      await ev(async () => {
+        const f = game.folders.find(x => x.flags.foundrykeeper?.resourceId && x.name === "FK E2E Order");
+        const b = f.contents.find(e => e.name === "FK E2E Order B");
+        const top = Math.min(...f.contents.map(e => e.sort));
+        await b.update({ sort: top - 1 });
+      });
+      await idle();
+      assert.deepEqual(await lkOrder(), ["B", "C", "A"], "Foundry reorder reaches LK");
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["B", "C", "A"], "stable after a sync");
+    } finally {
+      await lk("DELETE", `/resources/${parent.id}?cascade=true`).catch(() => {});
+      await syncNow().catch(() => {});
+      await ev(async () => {
+        for (const e of game.journal.filter(x => x.name.startsWith("FK E2E Order"))) await e.delete({ foundrykeeper: true });
+        for (const f of game.folders.filter(x => x.name.startsWith("FK E2E Order"))) await f.delete({ foundrykeeper: true, deleteSubfolders: true, deleteContents: true });
+      });
+    }
+  });
+
   await step("scene: a Foundry scene creates an LK map", async () => {
     await ev(() => Scene.create({ name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, background: { src: "nue/defaultscene/fvtt-background.webp" } }));
     await idle(180000);
