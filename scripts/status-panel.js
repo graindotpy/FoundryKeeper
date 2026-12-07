@@ -109,7 +109,10 @@ export class FoundryKeeperStatus extends ApplicationV2 {
     super._onRender?.(context, options);
     // a GM whose browser isn't the leader polls the leader while the panel is open
     if (!this._poll) {
-      const ask = () => { if (!engine().running && engine().constructor.leader()) game.socket.emit(SOCKET, { type: "statusRequest" }); };
+      const ask = () => {
+        const leader = engine().constructor.leader();
+        if (!engine().running && leader) game.socket.emit(SOCKET, { type: "statusRequest", userId: game.user.id }, { recipients: [leader.id] });
+      };
       ask();
       this._poll = setInterval(ask, 3000);
     }
@@ -291,7 +294,10 @@ export class FoundryKeeperStatus extends ApplicationV2 {
   static #onErrorAction(event, target) {
     const action = target.dataset.action, id = Number(target.dataset.id) || null;
     if (engine().running) runErrorAction(action, id);
-    else game.socket.emit(SOCKET, { type: "statusAction", action, id, userId: game.user.id });
+    else {
+      const leader = engine().constructor.leader();
+      if (leader) game.socket.emit(SOCKET, { type: "statusAction", action, id, userId: game.user.id }, { recipients: [leader.id] });
+    }
     if (!engine().running && this.remote) {
       // show the change straight away; the leader's next status confirms it
       this.remote.errors = action === "clearErrors" ? [] : this.remote.errors.filter(e => e.id !== id);
@@ -312,9 +318,9 @@ export function registerStatusPanel() {
   const onReady = () => {
     engine().onStatus(() => updateButtons());
     game.socket.on(SOCKET, msg => {
-      if (msg?.type === "statusRequest" && engine().running) {
-        // log lines and errors carry no secrets; only GMs open the panel
-        game.socket.emit(SOCKET, { type: "status", status: engine().status() });
+      if (msg?.type === "statusRequest" && engine().running && game.users.get(msg.userId)?.isGM) {
+        // reply only to the GM who asked: log lines name pages players may not see
+        game.socket.emit(SOCKET, { type: "status", status: engine().status() }, { recipients: [msg.userId] });
       } else if (msg?.type === "status" && game.user.isGM && !engine().running) {
         FoundryKeeperStatus.receiveRemote(msg.status);
       } else if (msg?.type === "statusAction" && engine().running && game.users.get(msg.userId)?.isGM) {
