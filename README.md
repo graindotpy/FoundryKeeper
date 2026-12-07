@@ -68,6 +68,20 @@ From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundryk
 
 Switching the world to a different LegendKeeper project unlinks everything first (after a confirmation); nothing is deleted on either side, and the next sync links the world to the new project as on a first sync.
 
+### Auto-linking names
+
+FoundryKeeper can turn page names and LegendKeeper **aliases** written in your notes into links, so notes typed quickly become cross-linked in both places.
+
+- **One entry:** "Auto-link names" in a journal sheet's header menu or the entry's right-click menu. **A folder:** right-click it → "Auto-link names in this folder".
+- **Everything:** Configure Settings → FoundryKeeper → "Auto-link names". Links every journal entry, and LegendKeeper pages that have no Foundry copy (written in LegendKeeper as mentions, with `If-Match`, so a concurrent LegendKeeper edit is never overwritten). "Count only" shows what would change first.
+- **As you write (optional settings):** "Auto-link journal pages when saved" and "Auto-link names in chat messages".
+
+Names link to the journal entry (`@UUID[...]`); a LegendKeeper page with no Foundry entry becomes a LegendKeeper mention link. For synced entries the sync then pushes the new links to LegendKeeper as mentions, so both sides end up linked. Longer names win ("Iron Gate Keep" over "Iron Gate"); names under 3 characters and names shared by two pages are never linked; text that is already a link, code, headings and the read-only LegendKeeper blocks are left alone; a page never links to itself. By default only the first mention of each page is linked on a page (and none if the page already links to it), with matching case; both are settings.
+
+Aliases come from LegendKeeper, so only a GM with an API key matches them; other users match entry names only. In chat, only entries that everyone who sees the message can open are linked.
+
+From the console: `game.foundrykeeper.autoLinkEntry(entry)` and `game.foundrykeeper.autoLinkAll({ foundry, legendKeeper, dryRun })`.
+
 ### Settings (Configure Settings → FoundryKeeper)
 
 - Check LegendKeeper every N seconds (default 30)
@@ -109,6 +123,7 @@ Code map:
 - `scripts/journal-sync.js`: journal structure and content sync
 - `scripts/map-sync.js`: scenes → maps, pins ↔ notes
 - `scripts/geometry.js`: map coordinates
+- `scripts/autolink.js`: finding names and aliases in HTML and LK blocks; `scripts/autolink-foundry.js`: auto-link actions, settings and menus
 - `scripts/engine.js`: leader election, queue, polling, hooks
 - `scripts/ui.js`: settings window, sidebar button, header and context menu entries
 - `relay/`: the PATCH relay (Cloudflare Worker and Node versions)
