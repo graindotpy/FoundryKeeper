@@ -203,7 +203,7 @@ export class SyncEngine {
     const cached = this.state.assets[src];
     if (cached?.id) return cached;
     const url = new URL(src, window.location.href).href;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
     if (!res.ok) throw new Error(`fetching ${src} failed (${res.status})`);
     let blob = await res.blob();
     if (!LK_IMAGE_TYPES.has(blob.type)) blob = await toWebp(blob);

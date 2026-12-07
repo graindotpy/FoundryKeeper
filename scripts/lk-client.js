@@ -34,6 +34,7 @@ export class LKClient {
     this.projectId = projectId;
     this._fetch = f ?? globalThis.fetch.bind(globalThis);
     this.readGapMs = readGapMs;
+    this.timeoutMs = 30000;
     this.writeGapMs = writeGapMs;
     this._nextAny = 0;
     this._nextWrite = 0;
@@ -87,6 +88,7 @@ export class LKClient {
             ...headers,
           },
           body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (err) {
         if (attempt < retries) { this.stats.retries++; await sleep(1000 * 2 ** attempt); continue; }
@@ -170,7 +172,7 @@ export class LKClient {
   async uploadImage(blob, name) {
     const contentType = blob.type === "image/jpg" ? "image/jpeg" : blob.type;
     const up = await this.post(this.p("/assets/uploads"), { contentType, contentLength: blob.size });
-    const res = await this._fetch(up.uploadUrl, { method: up.method || "PUT", headers: up.headers, body: blob });
+    const res = await this._fetch(up.uploadUrl, { method: up.method || "PUT", headers: up.headers, body: blob, signal: AbortSignal.timeout(300000) });
     if (!res.ok) throw new LKError(res.status, { message: "image upload to storage failed" }, "PUT", "uploadUrl");
     return this.post(this.p("/assets/images"), { uploadKey: up.uploadKey, name: String(name || "image").slice(0, 200) });
   }
