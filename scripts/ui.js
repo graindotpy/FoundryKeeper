@@ -51,6 +51,8 @@ export class FoundryKeeperConfig extends ApplicationV2 {
       projectId: get(S.projectId),
       lkRootId: get(S.lkRootId),
       syncFolderId: get(S.syncFolderId),
+      sceneFolderId: get(S.sceneFolderId),
+      sceneFolders: game.folders.filter(f => f.type === "Scene").map(f => ({ id: f.id, name: "· ".repeat(f.depth - 1) + f.name })),
       relayUrl: get(S.relayUrl),
       enabled: get(S.enabled),
       configured: engine.isConfigured(),
@@ -71,7 +73,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
     const html = `
       <section class="fk-section">
         <h3>LegendKeeper connection</h3>
-        <p class="hint">Create a key in LegendKeeper under Project Settings → Developers → API Keys. It is stored only in this browser, never in the world, so players can't read it. The project owner needs a paid LegendKeeper plan.</p>
+        <p class="hint">Create a key with the Admin role in LegendKeeper under Project Settings → Developers → API Keys (a Member key can't see hidden pages, so they'd look deleted). It is stored only in this browser, never in the world, so players can't read it. The project owner needs a paid LegendKeeper plan.</p>
         <div class="form-group"><label>API key</label>
           <div class="form-fields"><input type="password" name="apiKey" value="${escapeHtml(ctx.key)}" autocomplete="off" placeholder="lk_...">
           <button type="button" data-action="test"><i class="fa-solid fa-plug"></i> Connect</button></div></div>
@@ -90,6 +92,9 @@ export class FoundryKeeperConfig extends ApplicationV2 {
         <div class="form-group"><label>Foundry folder</label>
           <div class="form-fields"><select name="syncFolderId">${opt("", "Whole journal directory", ctx.syncFolderId)}${ctx.folders.map(f => opt(f.id, f.name, ctx.syncFolderId)).join("")}</select></div>
           <p class="hint">Only journals in this folder sync, and LegendKeeper pages are imported into it.</p></div>
+        <div class="form-group"><label>Scene folder</label>
+          <div class="form-fields"><select name="sceneFolderId">${opt("", "All scenes", ctx.sceneFolderId)}${ctx.sceneFolders.map(f => opt(f.id, f.name, ctx.sceneFolderId)).join("")}</select></div>
+          <p class="hint">Only scenes in this folder get LegendKeeper maps and pins.</p></div>
         <div class="form-group"><label>Sync enabled</label>
           <div class="form-fields"><input type="checkbox" name="enabled"${ctx.enabled ? " checked" : ""}></div>
           <p class="hint">The first sync imports every LegendKeeper page in scope and uploads every Foundry journal and scene in scope. More options are in Configure Settings → FoundryKeeper.</p></div>
@@ -178,7 +183,10 @@ export class FoundryKeeperConfig extends ApplicationV2 {
   static async #onSubmit(event, form, formData) {
     const d = formData.object;
     const key = String(d.apiKey ?? "").trim();
-    if (key !== game.settings.get(MODULE_ID, S.apiKey)) await game.settings.set(MODULE_ID, S.apiKey, key);
+    if (key !== game.settings.get(MODULE_ID, S.apiKey)) {
+      await game.settings.set(MODULE_ID, S.apiKey, key);
+      if (!key) await game.user.setFlag(MODULE_ID, "hasKey", false); // this GM no longer offers to sync
+    }
     if ((d.projectId ?? "") !== get(S.projectId)) {
       const links = game.foundrykeeper.engine.constructor.countLinks();
       if (get(S.projectId) && links) {
@@ -194,6 +202,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
     if (String(d.relayUrl ?? "").trim() !== get(S.relayUrl)) await set(S.relayUrl, String(d.relayUrl ?? "").trim());
     if ((d.lkRootId ?? "") !== get(S.lkRootId)) await set(S.lkRootId, d.lkRootId ?? "");
     if ((d.syncFolderId ?? "") !== get(S.syncFolderId)) await set(S.syncFolderId, d.syncFolderId ?? "");
+    if ((d.sceneFolderId ?? "") !== get(S.sceneFolderId)) await set(S.sceneFolderId, d.sceneFolderId ?? "");
     if (!!d.enabled !== get(S.enabled)) await set(S.enabled, !!d.enabled);
     this.message = "Saved.";
     await game.foundrykeeper.engine.refresh();
