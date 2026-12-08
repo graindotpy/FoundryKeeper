@@ -36,9 +36,17 @@ export function linkUrl(link) {
   return link ? `${LK_APP}/${link.projectId}/${link.resourceId}` : null;
 }
 
+/**
+ * The project the world's journal links belong to: the one the sync last verified (its state), which can
+ * lag the configured project after a switch while sync is off. Null when the links aren't verified.
+ */
+function journalProject() {
+  return get(S.state)?.projectId || null;
+}
+
 /** The synced journal entry for a linked page, if this world has one and the user may see it. */
 function linkedJournal(link) {
-  if (!link || link.projectId !== get(S.projectId)) return null;
+  if (!link || link.projectId !== journalProject()) return null;
   const entry = game.journal.find(e => flag(e, "resourceId") === link.resourceId);
   return entry?.testUserPermission(game.user, "LIMITED") ? entry : null;
 }
@@ -120,7 +128,11 @@ function picker() {
     }
 
     _onInput(value) {
+      if (value === this.query) return;
       this.query = value;
+      // old results must not be pickable (Enter) for the new text, and in-flight searches must not land
+      this._seq++;
+      if (this.results.length || this.message) { this.results = []; this.message = ""; this.render(); }
       clearTimeout(this._timer);
       this._timer = setTimeout(() => this._search(), 300);
     }
@@ -145,12 +157,13 @@ function picker() {
       if (!q) { this.results = []; return this.render(); }
       const lower = q.toLowerCase();
       const projectId = get(S.projectId);
+      const jProject = journalProject();
       const out = new Map();
       // synced journal entries first: they work without a key and are what a GM usually means
-      if (projectId) {
+      if (jProject) {
         for (const e of game.journal) {
           const rid = flag(e, "resourceId");
-          if (rid && e.name.toLowerCase().includes(lower)) out.set(rid, { projectId, resourceId: rid, name: e.name, path: "Synced journal entry", journal: true });
+          if (rid && e.name.toLowerCase().includes(lower)) out.set(rid, { projectId: jProject, resourceId: rid, name: e.name, path: "Synced journal entry", journal: true });
           if (out.size >= 10) break;
         }
       }
