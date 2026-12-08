@@ -444,6 +444,14 @@ try {
     const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
     const feat = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data.find(x => x.id === noteInfo.fid);
     assert.equal(feat?.linkedResourceId, goose.flags.resourceId, "LK pin retargeted");
+    // clearing the note's journal link removes the pin's link too, and it stays cleared
+    await ev(id => game.scenes.getName("FK E2E Map Renamed").notes.get(id).update({ entryId: null, text: "Unlinked" }), noteInfo.id);
+    await idle();
+    await syncNow();
+    assert.equal(await ev(id => game.scenes.getName("FK E2E Map Renamed").notes.get(id)?.entryId ?? null, noteInfo.id), null, "still unlinked in Foundry");
+    const fid2 = await ev(id => game.scenes.getName("FK E2E Map Renamed").notes.get(id).flags.foundrykeeper.featureId, noteInfo.id);
+    const feat2 = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data.find(x => x.id === fid2);
+    assert.ok(feat2 && !feat2.linkedResourceId && !feat2.uri, "LK pin unlinked");
   });
 
   await step("scene-exclude: an excluded scene's notes and pins are left alone", async () => {

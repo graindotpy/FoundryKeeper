@@ -336,8 +336,8 @@ function parseBlockEl(el, c) {
       return [withId(el, b, c)];
     }
     case "HR": return [withId(el, { kind: "rule" }, c)];
-    case "UL": case "OL": return [parseList(el, c)];
-    case "TABLE": case "TBODY": case "THEAD": return [parseTable(el, c)];
+    case "UL": case "OL": return withHoisted(c, () => parseList(el, c));
+    case "TABLE": case "TBODY": case "THEAD": return withHoisted(c, () => parseTable(el, c));
     case "DETAILS": {
       const sum = Array.from(el.children).find(x => x.tagName === "SUMMARY");
       const title = (sum?.textContent ?? "").trim();
@@ -420,7 +420,7 @@ function parseList(el, c) {
     const kids = parseBlockChildren(li, c);
     if (!kids.length || kids[0].kind !== "paragraph") kids.unshift({ kind: "paragraph", content: [] });
     // a list item holds a paragraph followed by nested lists only; flatten anything else into paragraphs
-    const fixed = [kids[0], ...kids.slice(1).flatMap(k => (k.kind === "bulletList" || k.kind === "orderedList") ? [k] : flattenToParagraphs(k))];
+    const fixed = [kids[0], ...kids.slice(1).flatMap(k => (k.kind === "bulletList" || k.kind === "orderedList") ? [k] : flattenToParagraphs(k, c))];
     return withId(li, { kind: "listItem", children: fixed }, c);
   });
   const b = { kind: el.tagName === "OL" ? "orderedList" : "bulletList", children };
@@ -428,10 +428,22 @@ function parseList(el, c) {
   return withId(el, b, c);
 }
 
-function flattenToParagraphs(b) {
+/**
+ * Lists and tables can't hold every block kind in LK. Secrets found where they can't stay are
+ * lifted out and placed right after the list/table, never flattened into visible text.
+ */
+function withHoisted(c, parse) {
+  const saved = c.hoisted;
+  c.hoisted = [];
+  try { const b = parse(); return [b, ...c.hoisted]; }
+  finally { c.hoisted = saved; }
+}
+
+function flattenToParagraphs(b, c) {
+  if (b.kind === "secret") { (c?.hoisted ?? []).push(b); return []; }
   if (b.kind === "paragraph") return [b];
   if (b.kind === "heading") return [{ kind: "paragraph", content: (b.content ?? []).map(r => ("text" in r ? { ...r, bold: true } : r)) }];
-  if (Array.isArray(b.children)) return b.children.flatMap(flattenToParagraphs);
+  if (Array.isArray(b.children)) return b.children.flatMap(k => flattenToParagraphs(k, c));
   if (Array.isArray(b.content)) return [{ kind: "paragraph", content: b.content }];
   return [];
 }
@@ -448,7 +460,7 @@ function parseTable(el, c) {
   const children = rows.map(tr => withId(tr, {
     kind: "tableRow",
     children: Array.from(tr.children).filter(x => x.tagName === "TD" || x.tagName === "TH").map(td => {
-      const kids = parseBlockChildren(td, c).flatMap(k => (k.kind === "paragraph" || k.kind === "heading" || k.kind === "bulletList" || k.kind === "orderedList" || k.kind === "image") ? [k] : flattenToParagraphs(k));
+      const kids = parseBlockChildren(td, c).flatMap(k => (k.kind === "paragraph" || k.kind === "heading" || k.kind === "bulletList" || k.kind === "orderedList" || k.kind === "image") ? [k] : flattenToParagraphs(k, c));
       const b = { kind: "tableCell", children: kids.length ? kids : [{ kind: "paragraph", content: [] }] };
       if (td.tagName === "TH") b.header = true;
       const cs = Number(td.getAttribute("colspan")); if (cs > 1) b.colspan = cs;

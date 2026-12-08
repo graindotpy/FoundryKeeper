@@ -364,31 +364,40 @@ export class MapSync {
     const fid = flag(note, "featureId");
     if (!fid) return this.pushNoteCreate(note, scene);
     if (!get(S.pushNotes)) return;
+    // a note pointing at an entry that isn't in LK yet: create that page first so the pin can link it
+    if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
     const { params, pos } = this.featureParams(note, scene);
     const img = flag(scene, "mapImage");
     const patch = {};
     if (!samePos(pos, flag(note, "pos"), img)) patch.pos = pos;
-    if ((params.uri ?? null) !== (flag(note, "uri") ?? null) && params.uri) patch.uri = params.uri;
+    const oldUri = flag(note, "uri") ?? null, newUri = params.uri ?? null;
+    const unlink = oldUri && !newUri;  // target cleared (or now points at something LK can't link)
+    if (newUri && newUri !== oldUri) patch.uri = newUri;
     const target = `${note.entryId ?? ""}|${note.pageId ?? ""}`;
-    if (!Object.keys(patch).length) {
+    if (!Object.keys(patch).length && !unlink) {
       if (flag(note, "target") !== target) await note.update({ [`flags.${MODULE_ID}.target`]: target }, syncOpt());
       return;
     }
     const rid = flag(scene, "resourceId"), did = flag(scene, "documentId");
     let newId = fid;
     try {
-      if (this.client.canPatch) await this.client.updateFeature(rid, did, fid, patch);
+      if (this.client.canPatch && !unlink) await this.client.updateFeature(rid, did, fid, patch);
       else {
+        // removing a link (or no PATCH available): re-create the pin with the new state
         const feature = (await this.client.listFeatures(rid, did)).find(f => f.id === fid);
         if (!feature) throw new LKError(404, { code: "NOT_FOUND", message: "pin gone" }, "GET", "features");
-        newId = await this.recreateFeature(rid, did, { ...feature, ...patch });
+        const next = { ...feature, ...patch };
+        if (unlink) { delete next.uri; delete next.isSynced; next.name = params.name; }
+        newId = await this.recreateFeature(rid, did, next);
       }
     } catch (err) {
       if (err instanceof LKError && err.status === 404) { await note.update({ [`flags.${MODULE_ID}.-=featureId`]: null }, syncOpt()); return; }
       throw err;
     }
-    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.featureId`]: newId, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
+    // baselines advance only after LK accepted the change
+    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: newUri, [`flags.${MODULE_ID}.featureId`]: newId, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
   }
+
 
   /** Move a pin; without PATCH (no relay) the pin is re-created. Returns the pin's (new) id. */
   async moveFeature(rid, did, feature, pos) {

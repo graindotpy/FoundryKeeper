@@ -112,6 +112,16 @@ test("inline icons survive a round trip", () => {
   assert.deepEqual(htmlToBlocks(html.replace(/<i[^>]*><\/i>/, ""), ctx)[0].content, blocks[0].content);
 });
 
+test("secrets inside tables and list items stay secret (lifted out, never flattened)", () => {
+  const html = `<table><tbody><tr><td><p>Open</p><section class="secret" id="secret-a1"><p>GM table note</p></section></td></tr></tbody></table>
+    <ul><li><p>Item</p><section class="secret"><p>GM list note</p></section></li></ul>`;
+  const b = htmlToBlocks(html, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["table", "secret", "bulletList", "secret"]);
+  const visible = JSON.stringify([b[0], b[2]]);
+  assert.ok(!visible.includes("GM table note") && !visible.includes("GM list note"), "no secret text outside secret blocks");
+  assert.equal(b[1].children[0].content[0].text, "GM table note");
+});
+
 test("normaliseRuns merges and strips like LK", () => {
   assert.deepEqual(normaliseRuns([{ text: " a" }, { text: "b" }, { text: "", bold: true }, { text: "c ", code: true, bold: true }]),
     [{ text: "ab" }, { text: "c", code: true }]);
