@@ -125,6 +125,7 @@ export class LegendKeeperSearch extends ApplicationV2 {
   _schedule(q) {
     this.query = q;
     this._seq++; // a newer query supersedes any search (and pending Enter) still in flight
+    this._inflight = null;
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this.search(q), DEBOUNCE_MS);
   }

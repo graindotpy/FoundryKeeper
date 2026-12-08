@@ -88,3 +88,14 @@ test("closing the window cancels a pending Enter", async () => {
   await tick(150);
   assert.deepEqual(opened, []);
 });
+
+test("Enter after typing and undoing a character waits for a fresh search", async () => {
+  const { app, opened } = makeApp({ abc: 60 });
+  app._schedule("abc");
+  await tick(270); // search for "abc" in flight
+  app._schedule("abcd");
+  app._schedule("abc");
+  key(app, "Enter");
+  await tick(150);
+  assert.deepEqual(opened, [["abc 1", false]]);
+});
