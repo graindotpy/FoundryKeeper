@@ -1,0 +1,57 @@
+name: Release
+# Every push to main (a merged PR) publishes a new GitHub release, so Foundry's
+# "Check for updates" picks it up. Version = MAJOR.MINOR from module.json + this
+# workflow's run number as the patch, so it always goes up. Bump MAJOR.MINOR in
+# module.json by hand when you want to; the patch keeps counting.
+# Foundry installs from the manifest URL in module.json ("manifest").
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test
+        run: |
+          if [ -f package-lock.json ]; then npm ci; fi
+          npm test
+      - name: Stamp version and build the zip
+        id: build
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("module.json"));
+            const [major = "0", minor = "0"] = String(m.version).split(".");
+            m.version = `${major}.${minor}.${process.env.GITHUB_RUN_NUMBER}`;
+            const repo = `https://github.com/${process.env.GITHUB_REPOSITORY}`;
+            m.manifest = `${repo}/releases/latest/download/module.json`;
+            m.download = `${repo}/releases/download/v${m.version}/${m.id}.zip`;
+            fs.writeFileSync("module.json", JSON.stringify(m, null, 2) + "\n");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${m.version}\nid=${m.id}\n`);
+          '
+          ID=$(node -p 'require("./module.json").id')
+          FILES=""
+          for f in module.json README.md LICENSE scripts styles lang templates packs assets; do
+            if [ -e "$f" ]; then FILES="$FILES $f"; fi
+          done
+          zip -r "$ID.zip" $FILES
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.build.outputs.version }}
+          name: v${{ steps.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            module.json
+            ${{ steps.build.outputs.id }}.zip
