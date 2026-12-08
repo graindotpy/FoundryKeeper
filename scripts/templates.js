@@ -43,7 +43,7 @@ export function orderTemplates(all) {
 
 /** LK's default name for a page made from a template: the template's name with the word "Template" removed. */
 export function nameFromTemplate(name) {
-  return String(name ?? "").replace(/\btemplate\b/gi, " ").replace(/\s+/g, " ").trim();
+  return String(name ?? "").replace(/\btemplate\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s:\-–—]+|[\s:\-–—]+$/g, "");
 }
 
 export function registerTemplatePicker() {

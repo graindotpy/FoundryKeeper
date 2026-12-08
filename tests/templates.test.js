@@ -4,9 +4,10 @@ import { orderTemplates, nameFromTemplate } from "../scripts/templates.js";
 
 test("nameFromTemplate drops the word Template like LegendKeeper does", () => {
   assert.equal(nameFromTemplate("NPC Template"), "NPC");
-  assert.equal(nameFromTemplate("Template: Location"), ": Location");
+  assert.equal(nameFromTemplate("Template: Location"), "Location");
   assert.equal(nameFromTemplate("Faction"), "Faction");
   assert.equal(nameFromTemplate("Templates"), "Templates");
+  assert.equal(nameFromTemplate("Villain - Template"), "Villain");
 });
 
 test("orderTemplates nests templates under their parent template", () => {
