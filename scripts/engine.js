@@ -243,6 +243,8 @@ export class SyncEngine {
     // configured one, and none of a sample of existing links resolves in the configured project.
     // Anything else (no record, or links that still resolve) adopts the links; stale ones are then
     // handled by the normal deletion rules, one by one.
+    // the calendar link is checked on its own: a world may link a calendar and nothing else
+    if (linkedTo) await this.calendar.onProjectChange();
     let reset = false;
     if (linkedTo && SyncEngine.countLinks() > 0) {
       // the most recently changed links are the likeliest to still exist
@@ -260,7 +262,6 @@ export class SyncEngine {
       const n = await SyncEngine.resetLinks();
       this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
       await set(S.mapsParentId, "");
-      await this.calendar.link(null); // the linked timeline belonged to the previous project
       this.state = { projectId: current, known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
     } else {
       this.state.projectId = current;

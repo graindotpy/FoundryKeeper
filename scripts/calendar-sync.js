@@ -281,8 +281,8 @@ export class CalendarSync {
         }
         // Foundry moved on while the marker was missing: Foundry wins
       }
-      st.minutes = foundryMinutes;
       await this.pushMarker(tl, st, foundryMinutes, event);
+      st.minutes = foundryMinutes; // only once LegendKeeper has it, so a failed push is retried
       return;
     }
     st.laneId = event.laneId;
@@ -293,8 +293,8 @@ export class CalendarSync {
       st.minutes = event.start;
     } else if (foundryChanged) {
       if (lkChanged) this.E.log(`calendar: the date changed in both places; keeping Foundry's (${current.formatDate(foundryMinutes, "time")})`);
-      st.minutes = foundryMinutes;
       await this.pushMarker(tl, st, foundryMinutes, event);
+      st.minutes = foundryMinutes;
     }
   }
 
@@ -342,12 +342,12 @@ export class CalendarSync {
         laneId, type: "event", name: existing?.name ?? MARKER_NAME, start: minutes, detail: 4,
         color: existing?.color ?? MARKER_COLOR, showOnCalendar: true,
       });
-      if (existing) {
-        try { await this.client.del(this.client.p(`${base}/${existing.id}`)); }
-        catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
-      }
       st.eventId = created.id;
       st.laneId = created.laneId;
+      if (existing) {
+        try { await this.client.del(this.client.p(`${base}/${existing.id}`)); }
+        catch (err) { if (!(err instanceof LKError && err.status === 404)) this.E.warn(`calendar: could not delete the old "${existing.name}" event`, err); }
+      }
     }
     this.E.log(`calendar: LegendKeeper date set to ${current.formatDate(minutes, "time")}`);
   }
@@ -402,6 +402,20 @@ export class CalendarSync {
     await cset(CS.spec, spec);
     await cset(CS.timeline, `${resourceId}/${documentId}`);
     if (this.E.running) this.E.enqueue("calendar sync", () => this.reconcile());
+  }
+
+  /**
+   * The world's LegendKeeper project changed: keep the calendar link only if its timeline exists in
+   * the new project, otherwise unlink (Foundry goes back to the system's calendar).
+   */
+  async onProjectChange() {
+    const tl = this.linked;
+    if (!tl) return;
+    try { await this.client.getResource(tl.resourceId); return; }
+    catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
+    if (this.E.state.calendar) this.E.state.calendar = {};
+    await this.link(null);
+    this.E.log("calendar: unlinked, because the linked timeline is not in the new LegendKeeper project");
   }
 
   registerHooks() {
