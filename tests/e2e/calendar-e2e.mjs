@@ -86,7 +86,9 @@ async function arm(relay = RELAY) {
     // the calendar sync only uses this client, so the world's own sync settings are left alone
     E.stop?.();
     E.client = new (E.makeClient().constructor)({ apiKey: key, projectId: project, relayUrl: relay || null });
-    E.state = foundry.utils.deepClone(game.settings.get("foundrykeeper", "state") ?? {});
+    // keep the test's own bookkeeping across re-arms (saveState is disabled, so the world setting lacks it)
+    if (!E._calendarTestArmed) E.state = foundry.utils.deepClone(game.settings.get("foundrykeeper", "state") ?? {});
+    E._calendarTestArmed = true;
     E.saveState = async () => {}; // never overwrite the world's shared sync state from this test
     E.running = true;
   }, { key: KEY, project: PROJECT, relay });
@@ -212,7 +214,8 @@ try {
 
   await step("reload: the LegendKeeper calendar is the world calendar from startup", async () => {
     const before = await ev(() => game.time.worldTime);
-    await page.reload({ waitUntil: "domcontentloaded" });
+    const st = await ev(() => game.foundrykeeper.engine.state);
+    await page.reload({ waitUntil: "commit", timeout: 120000 });
     await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper?.calendar, null, { timeout: 180000 });
     const s = await ev(() => ({ cls: game.time.calendar.constructor.name, name: game.time.calendar.name, t: game.time.worldTime, c: game.time.components, now: game.foundrykeeper.calendar.now() }));
     assert.equal(s.cls, "LegendKeeperCalendarData");
@@ -220,6 +223,7 @@ try {
     assert.equal(s.t, before);
     assert.equal(s.now, Math.floor(before / 60));
     await arm();
+    await ev(st => { game.foundrykeeper.engine.state = st; }, st);
   });
 
   await step("ui: the calendar window renders", async () => {
@@ -234,6 +238,10 @@ try {
 } finally {
   // restore: unlink, world time back, delete the test timeline
   try {
+    if (original && !(await ev(() => !!globalThis.game?.ready).catch(() => false))) {
+      console.log("page has no game: logging in again to restore");
+      await login();
+    }
     if (original) {
       await ev(async (o) => {
         const E = game.foundrykeeper.engine;
