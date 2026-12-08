@@ -171,6 +171,7 @@ export class LKClient {
   createEvent(resourceId, docId, params, idempotencyKey) {
     return this.post(this.p(`/resources/${resourceId}/docs/${docId}/events`), params, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
   }
+  updateEvent(resourceId, docId, eventId, params) { return this.patch(this.p(`/resources/${resourceId}/docs/${docId}/events/${eventId}`), params); }
   getEvent(resourceId, docId, eventId) { return this.get(this.p(`/resources/${resourceId}/docs/${docId}/events/${eventId}`)); }
   deleteEvent(resourceId, docId, eventId) { return this.del(this.p(`/resources/${resourceId}/docs/${docId}/events/${eventId}`)); }
 

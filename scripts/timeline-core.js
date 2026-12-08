@@ -14,6 +14,15 @@ export function parseChatCommand(text) {
   return { name: (m[1] ?? "").trim() };
 }
 
+/** A lane rank that sorts after every rank given (LK ranks are fractional-index strings like "a0"). */
+export function rankAfter(ranks) {
+  const max = (ranks ?? []).filter(Boolean).sort().pop();
+  return max ? `${max}V` : "a0";
+}
+
+/** Body for createLane: LK requires name, rank and size. */
+export const laneParams = (name, existingRanks) => ({ name, rank: rankAfter(existingRanks), size: "sm" });
+
 export const resourceUri = resourceId => (resourceId ? `lk://resources/${resourceId}` : undefined);
 
 /** Timeline precision: LK `detail` (1 year, 2 month, 3 day, 4 time). */
@@ -37,9 +46,8 @@ export function buildEventParams({ laneId, name, date, uri, detail, hidden, id }
     p.start = Math.round(date.minutes);
     p.detail = detail ?? DETAIL.day;
   } else if (date?.text && String(date.text).trim()) {
+    // LK infers the precision from the text and ignores `detail` alongside it; the caller fixes it afterwards
     p.formattedStart = String(date.text).trim().slice(0, 256);
-    // LK infers the precision from the text; only override when asked
-    if (detail) p.detail = detail;
   } else {
     throw new Error("no in-game date: link a calendar or type a date");
   }

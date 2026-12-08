@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, DETAIL } from "../scripts/timeline-core.js";
+import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, rankAfter, laneParams, DETAIL } from "../scripts/timeline-core.js";
 
 test("chat command", () => {
   assert.deepEqual(parseChatCommand("/lkevent The mill burned"), { name: "The mill burned" });
@@ -22,7 +22,8 @@ test("buildEventParams with a text date", () => {
   assert.equal(p.start, undefined);
   assert.equal(p.detail, undefined);
   assert.equal(p.uri, undefined);
-  assert.equal(buildEventParams({ laneId: "l", name: "", date: { text: "1492" }, detail: 1 }).detail, 1);
+  // LK ignores detail next to formattedStart, so it isn't sent (logEvent fixes it afterwards)
+  assert.equal(buildEventParams({ laneId: "l", name: "", date: { text: "1492" }, detail: 1 }).detail, undefined);
   assert.equal(buildEventParams({ laneId: "l", name: "", date: { text: "1492" } }).name, "Event");
 });
 
@@ -40,4 +41,11 @@ test("foundryDateText", () => {
   };
   assert.equal(foundryDateText(calendar, 4, k => k.replace("CAL.", "")), "Alturiak 5, 1492");
   assert.equal(foundryDateText(null, 0), null);
+});
+
+test("lane params carry the rank and size LK requires", () => {
+  assert.deepEqual(laneParams("From Foundry", []), { name: "From Foundry", rank: "a0", size: "sm" });
+  assert.equal(rankAfter(["a0", "a2", "a1"]), "a2V");
+  assert.ok(rankAfter(["a0", "a2"]) > "a2");
+  assert.equal(rankAfter([undefined]), "a0");
 });

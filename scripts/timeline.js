@@ -12,7 +12,7 @@
 import { MODULE_ID, S, get, set, flag } from "./settings.js";
 import { LK_APP, newLkId } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
-import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, DETAIL } from "./timeline-core.js";
+import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, laneParams, DETAIL } from "./timeline-core.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 const NEW_TIMELINE = "__new__";
@@ -45,7 +45,7 @@ const ops = {
 
   async lanes({ resourceId, documentId }) {
     const lanes = await client().listLanes(resourceId, documentId);
-    return lanes.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(l => ({ id: l.id, name: l.name || "(unnamed lane)" }));
+    return lanes.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(l => ({ id: l.id, name: l.name || "(unnamed lane)", rank: l.rank }));
   },
 
   /** A new page holding one timeline, on the linked LK calendar if there is one. */
@@ -63,9 +63,9 @@ const ops = {
       delete doc.calendarId; // a calendar id LK doesn't know: fall back to Gregorian rather than fail
       r = await client().createResource(params, `fk-${id}-nocal`);
     }
-    const d = (r.documents ?? []).find(x => x.type === "time") ?? r.documents?.[0];
-    const lane = await client().createLane(r.id, d.id, { name: NEW_LANE_NAME });
     _timelines = null;
+    const d = (r.documents ?? []).find(x => x.type === "time") ?? r.documents?.[0];
+    const lane = await client().createLane(r.id, d.id, laneParams(NEW_LANE_NAME, []));
     return { resourceId: r.id, documentId: d.id, laneId: lane.id, name: r.name };
   },
 
@@ -73,7 +73,8 @@ const ops = {
   async log({ resourceId, documentId, laneId, name, date, uri, detail, hidden }) {
     if (!laneId) {
       const lanes = await client().listLanes(resourceId, documentId);
-      laneId = lanes.find(l => l.name === NEW_LANE_NAME)?.id ?? (await client().createLane(resourceId, documentId, { name: NEW_LANE_NAME })).id;
+      laneId = lanes.find(l => l.name === NEW_LANE_NAME)?.id
+        ?? (await client().createLane(resourceId, documentId, laneParams(NEW_LANE_NAME, lanes.map(l => l.rank)))).id;
     }
     const id = newLkId();
     const params = buildEventParams({ id, laneId, name, date, uri, detail, hidden });
@@ -85,6 +86,21 @@ const ops = {
       delete params.uri;
       ev = await client().createEvent(resourceId, documentId, params, `fk-ev-${id}-nouri`);
       ev._uriDropped = true;
+    }
+    // A typed date: LK picks the precision from the text. Apply the one asked for.
+    if (params.formattedStart && detail && (ev.detail ?? DETAIL.day) !== detail) {
+      const dropped = !!ev._uriDropped;
+      if (client().canPatch) ev = await client().updateEvent(resourceId, documentId, ev.id, { detail });
+      else {
+        // no relay for PATCH: re-create it at the start LK parsed, with the precision
+        const again = { ...params, start: ev.start, detail, id: newLkId() };
+        delete again.formattedStart;
+        if (dropped) delete again.uri;
+        const replacement = await client().createEvent(resourceId, documentId, again, `fk-ev-${again.id}`);
+        await client().deleteEvent(resourceId, documentId, ev.id).catch(() => {});
+        ev = replacement;
+      }
+      if (dropped) ev._uriDropped = true;
     }
     return { id: ev.id, laneId, name: ev.name, formattedStart: ev.formattedStart ?? null, uriDropped: !!ev._uriDropped };
   },
