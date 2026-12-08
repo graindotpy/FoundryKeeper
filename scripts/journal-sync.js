@@ -186,7 +186,7 @@ export class JournalSync {
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent) || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
-      await this.reconcileDocHidden(page);
+      await this.reconcileDocHidden(page, { fresh: true });
       const f = flags(page);
       const html = page.text?.content ?? "";
       if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
@@ -399,12 +399,12 @@ export class JournalSync {
    * -> the page gets no player access; visible again -> the page inherits the entry's access.
    * LK only reports this on the full resource, which is fetched at most once a minute per resource.
    */
-  async reconcileDocHidden(page) {
+  async reconcileDocHidden(page, { fresh = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     this.docCache ??= new Map();
     let c = this.docCache.get(rid);
-    if (!c || Date.now() - c.t > 60000) {
+    if (fresh || !c || Date.now() - c.t > 60000) {
       try { const res = await this.client.getResource(rid); c = { t: Date.now(), docs: res.documents ?? [], isHidden: !!res.isHidden }; }
       catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
       this.docCache.set(rid, c);
@@ -588,8 +588,6 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did || page.type !== "text" || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
-    // visibility first, so newly hidden text is never shown to players
-    await this.reconcileDocHidden(page);
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) {
@@ -597,6 +595,9 @@ export class JournalSync {
       throw err;
     }
     this.checked.set(did, Date.now());
+    // visibility before any content moves; a new LK version is checked against fresh visibility
+    // (read after the blocks), so newly hidden text is never shown to players
+    await this.reconcileDocHidden(page, { fresh: lk.version !== flag(page, "version") });
     const f = flags(page);
     const html = page.text?.content ?? "";
     if (f.initialPending) {
