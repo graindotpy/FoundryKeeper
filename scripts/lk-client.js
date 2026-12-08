@@ -153,6 +153,8 @@ export class LKClient {
   }
   updateResource(id, params) { return this.patch(this.p(`/resources/${id}`), params); }
   moveResource(id, parentId) { return this.post(this.p(`/resources/${id}/move`), { parentId: parentId ?? null }); }
+  /** Reorder among siblings: `{ after }` or `{ before }` a sibling id (the parent stays). */
+  reorderResource(id, anchor) { return this.post(this.p(`/resources/${id}/move`), anchor); }
   deleteResource(id, cascade = false) { return this.del(this.p(`/resources/${id}`), { query: cascade ? { cascade: "true" } : undefined }); }
 
   // ---- documents
