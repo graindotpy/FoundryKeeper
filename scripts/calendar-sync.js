@@ -267,11 +267,13 @@ export class CalendarSync {
   }
 
   async reconcileDate(tl, st) {
-    const foundryMinutes = minutesFromWorldTime(game.time.worldTime);
     let event = st.eventId ? await this.getEvent(tl, st.eventId) : null;
-    if (!event) {
-      // first link, or the marker was deleted in LK: adopt an existing marker if there is one
-      event = await this.findMarker(tl);
+    // first link, or the marker was deleted in LK: adopt an existing marker if there is one
+    const adopted = !event;
+    if (adopted) event = await this.findMarker(tl);
+    // read Foundry's time only now, after the lookups, so a change made meanwhile is not missed
+    const foundryMinutes = minutesFromWorldTime(game.time.worldTime);
+    if (adopted) {
       if (event) {
         st.eventId = event.id; st.laneId = event.laneId;
         if (st.minutes === null || st.minutes === undefined || st.minutes === foundryMinutes) {
