@@ -60,13 +60,12 @@ export class CalendarConfig extends ApplicationV2 {
     let dateForm = "";
     if (cal) {
       const d = cal.fromMinutes(calendarApi.now());
-      const months = cal.monthsOfYear(d.year);
       dateForm = `
       <section class="fk-section">
         <h3>Set the date</h3>
         <div class="form-group"><label>Date</label><div class="form-fields">
           <input type="number" name="day" value="${d.day}" min="1" style="width:4rem" title="Day">
-          <select name="month">${months.map((m, i) => opt(String(i + 1), m.name, String(d.monthOrdinal))).join("")}</select>
+          <select name="month">${cal.months.map(m => opt(String(m.index), m.name + (m.interval > 1 ? ` (every ${m.interval} years)` : ""), String(d.monthIndex))).join("")}</select>
           <input type="number" name="year" value="${d.year}" style="width:6rem" title="Year">
         </div></div>
         <div class="form-group"><label>Time</label><div class="form-fields">
@@ -127,7 +126,11 @@ export class CalendarConfig extends ApplicationV2 {
 
   static async #onSetDate() {
     const f = new foundry.applications.ux.FormDataExtended(this.element).object;
-    await calendarApi.setDate({ year: Number(f.year), monthOrdinal: Number(f.month), day: Number(f.day), hour: Number(f.hour), minute: Number(f.minute) });
+    const cal = lkCalendar();
+    const year = Number(f.year), monthIndex = Number(f.month);
+    const month = cal?.monthsOfYear(year).find(m => m.index === monthIndex);
+    if (!month) { this.message = `${cal?.months[monthIndex]?.name ?? "That month"} doesn't occur in ${year}.`; return this.render(); }
+    await calendarApi.setDate({ year, monthIndex, day: Number(f.day), hour: Number(f.hour), minute: Number(f.minute) });
     this.message = "Date set.";
     this.render();
   }

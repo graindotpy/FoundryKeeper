@@ -32,7 +32,8 @@ const cget = key => game.settings.get(MODULE_ID, key);
 const cset = (key, value) => game.settings.set(MODULE_ID, key, value);
 
 export function parseTimeline(value) {
-  const [resourceId, documentId] = String(value ?? "").split("/");
+  // "resourceId/documentId@linkedAt": the suffix makes every new link distinct, even to the same timeline
+  const [resourceId, documentId] = String(value ?? "").split("@")[0].split("/");
   return resourceId && documentId ? { resourceId, documentId } : null;
 }
 
@@ -226,13 +227,13 @@ export class CalendarSync {
   async reconcile() {
     const tl = this.linked;
     if (!tl) return;
+    const key = cget(CS.timeline);
     const st = (this.E.state.calendar ??= {});
-    if (st.timeline !== `${tl.resourceId}/${tl.documentId}`) {
-      // newly linked (or re-linked elsewhere): forget the old marker
-      Object.assign(st, { timeline: `${tl.resourceId}/${tl.documentId}`, eventId: null, laneId: null, minutes: null });
+    if (st.timeline !== key) {
+      // a new link (even to the same timeline after an unlink): start over as on a first link
+      Object.assign(st, { timeline: key, eventId: null, laneId: null, minutes: null });
     }
     // the link can change (unlink, another timeline) while a request is in flight: re-check after each
-    const key = cget(CS.timeline);
     const live = () => cget(CS.timeline) === key && !!current;
     const doc = await this.timelineDocument(tl);
     if (!doc || !live()) return;
@@ -398,6 +399,7 @@ export class CalendarSync {
   async link(timeline, client = this.client) {
     if (!timeline) {
       await cset(CS.timeline, "");
+      if (this.E.state.calendar) this.E.state.calendar = {};
       return;
     }
     const { resourceId, documentId } = timeline;
@@ -407,7 +409,7 @@ export class CalendarSync {
     const calendars = (await client.get(client.p("/calendars"))).data ?? [];
     const spec = calendars.find(c => c.id === (doc.calendarId || "gregorian")) ?? calendars.find(c => c.id === "gregorian");
     await cset(CS.spec, spec);
-    await cset(CS.timeline, `${resourceId}/${documentId}`);
+    await cset(CS.timeline, `${resourceId}/${documentId}@${Date.now().toString(36)}`);
     if (this.E.running) this.E.enqueue("calendar sync", () => this.reconcile());
   }
 
