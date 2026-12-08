@@ -799,9 +799,16 @@ export class JournalSync {
     (this.E.state.known ??= {})[r.id] = 1;
     // link pages to the created documents (same order), then pull them back for block ids
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
-    for (let i = 0; i < first.length && i < docs.length; i++) {
-      await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
+    // link every page to its document first, so a failure below can't leave documents unclaimed
+    const n = Math.min(first.length, docs.length);
+    const links = [];
+    for (let i = 0; i < n; i++) {
+      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true });
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
+    }
+    if (links.length) await entry.updateEmbeddedDocuments("JournalEntryPage", links, syncOpt());
+    await this.E.saveState();
+    for (let i = 0; i < n; i++) {
       if (r._recovered) {
         // an earlier attempt created the resource with an older draft: upload the current text
         await this.pushPage(first[i], { ctx: this.converterContext() });

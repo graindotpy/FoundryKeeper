@@ -94,6 +94,7 @@ export class MapSync {
         [`flags.${MODULE_ID}.name`]: scene.name, [`flags.${MODULE_ID}.bgSrc`]: null, [`flags.${MODULE_ID}.-=pendingId`]: null,
       }, syncOpt());
       this.E.log(`created LegendKeeper map "${scene.name}"`);
+      this.rememberScene(scene);
     }
     if (scene.name !== flag(scene, "name") && this.E.canPatch("renaming LegendKeeper maps")) {
       // a map imported from LK lives in a page that isn't ours: rename only its map document
@@ -135,13 +136,31 @@ export class MapSync {
       this.E.log(`deleted LegendKeeper map "${sceneData.name}"`);
     }
     catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
+    this.forgetScene(sceneData._id);
   }
 
+  // Linked scenes, so a scene deleted while no sync leader was online can still be handled.
+  knownScenes() { return (this.E.state.knownScenes ??= {}); }
+  rememberScene(scene) {
+    const f = flags(scene);
+    if (f.resourceId) this.knownScenes()[scene.id] = { name: scene.name, folder: scene.folder?.id ?? null, resourceId: f.resourceId, documentId: f.documentId, importedMap: !!f.importedMap };
+  }
+  forgetScene(id) { if (this.E.state.knownScenes) delete this.E.state.knownScenes[id]; }
+
   async reconcileScenes() {
+    // scenes deleted while no sync leader was online
+    for (const [id, k] of Object.entries(this.knownScenes())) {
+      if (game.scenes.has(id)) continue;
+      if (get(S.sceneDeleteAction) === "delete") {
+        await this.deleteScene({ _id: id, name: k.name, folder: k.folder, flags: { [MODULE_ID]: { resourceId: k.resourceId, documentId: k.documentId, importedMap: k.importedMap } } });
+      }
+      this.forgetScene(id); // deleted in LK, kept by policy, or out of scope: either way, done
+    }
     for (const scene of game.scenes) {
-      if (!this.isSyncable(scene)) continue;
+      if (!this.isSyncable(scene)) { this.forgetScene(scene.id); continue; } // excluded/out of scope: not ours to delete
       const f = flags(scene);
       if (!f.resourceId || f.name !== scene.name || f.bgSrc !== scene.background.src) await this.pushScene(scene);
+      this.rememberScene(scene);
     }
   }
 
@@ -200,6 +219,7 @@ export class MapSync {
           }, syncOpt());
           this.E.pullOnly = true;
           try { await this.syncPins(scene); } finally { this.E.pullOnly = false; }
+          this.rememberScene(scene);
           created++;
           this.E.log(`imported LK map "${name}" as a scene`);
         } catch (err) {

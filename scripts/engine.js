@@ -19,7 +19,7 @@ export class SyncEngine {
     this.client = null;
     this.journals = new JournalSync(this);
     this.maps = new MapSync(this);
-    this.state = { known: {}, knownDocs: {}, knownFeatures: {}, assets: {} };
+    this.state = { known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
     this.running = false;
     this.timer = null;
     this.chain = Promise.resolve();
@@ -183,7 +183,7 @@ export class SyncEngine {
   /** The persisted sync bookkeeping, with every inventory present (paths may run in any order). */
   static loadState() {
     const st = foundry.utils.deepClone(get(S.state) ?? {});
-    st.known ??= {}; st.knownDocs ??= {}; st.knownFeatures ??= {}; st.assets ??= {};
+    st.known ??= {}; st.knownDocs ??= {}; st.knownFeatures ??= {}; st.knownScenes ??= {}; st.assets ??= {};
     return st;
   }
 
@@ -254,7 +254,7 @@ export class SyncEngine {
       const n = await SyncEngine.resetLinks();
       this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
       await set(S.mapsParentId, "");
-      this.state = { projectId: current, known: {}, knownDocs: {}, knownFeatures: {}, assets: {} };
+      this.state = { projectId: current, known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
     } else {
       this.state.projectId = current;
     }
