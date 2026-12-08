@@ -52,7 +52,7 @@ const custom = {
   halfClock: false,
 };
 
-const created = { resource: null, calendar: null };
+const created = { resources: [], calendar: null };
 let failures = 0, checks = 0;
 try {
   // SKIP_CUSTOM=1 checks the built-in calendars only
@@ -63,9 +63,11 @@ try {
   }
   const calendars = (await lk("GET", "/calendars")).data;
   const ids = ["gregorian", "harptos", "eberron", "exandria", "greyhawk", "elder-scrolls", ...(cal ? [cal.id] : [])];
-  const res = await lk("POST", "/resources", { name: "calendar-sync test timelines", documents: ids.map(id => ({ type: "time", name: id, calendarId: id })) });
-  created.resource = res.id;
-  for (const doc of res.documents.filter(d => d.type === "time")) {
+  for (const id of ids) {
+    // one page per calendar (LK allows at most 5 documents per resource)
+    const res = await lk("POST", "/resources", { name: `calendar-sync test timelines ${id}`, documents: [{ type: "time", name: id, calendarId: id }] });
+    created.resources.push(res.id);
+    const doc = res.documents.find(d => d.type === "time");
     const spec = calendars.find(c => c.id === doc.calendarId);
     const ours = new LKCalendar(spec);
     const mpd = ours.minutesPerDay;
@@ -77,7 +79,7 @@ try {
       Math.floor(spec.maxMinutes * 0.37), Math.floor(spec.maxMinutes * 0.81) + 777];
     for (const era of [...(spec.positiveEras ?? []).slice(1)]) points.push(era.startsAt - 1, era.startsAt, era.startsAt + 400 * mpd);
     const usable = points.filter(p => (spec.negativeEra ? p >= spec.negativeEra.startsAt : p >= 0) && p <= spec.maxMinutes);
-    const lane = await lk("POST", `/resources/${res.id}/docs/${doc.id}/lanes`, { name: "test", size: "sm" });
+    const lane = await lk("POST", `/resources/${res.id}/docs/${doc.id}/lanes`, { name: "test", rank: "a0", size: "sm" });
     for (const [i, start] of usable.entries()) {
       await lk("POST", `/resources/${res.id}/docs/${doc.id}/events`, { laneId: lane.id, type: "event", name: `p${i}`, start, detail: i % 2 ? 4 : 3 });
     }
@@ -95,7 +97,7 @@ try {
     console.log(`${spec.id}: ${events.length} events checked`);
   }
 } finally {
-  if (created.resource) await lk("DELETE", `/resources/${created.resource}?cascade=true`).catch(e => console.log("cleanup failed", e.message));
+  for (const id of created.resources) await lk("DELETE", `/resources/${id}?cascade=true`).catch(e => console.log("cleanup failed", e.message));
   if (created.calendar) await lk("DELETE", `/calendars/${created.calendar}`).catch(e => console.log("cleanup failed", e.message));
   console.log("cleaned up");
 }

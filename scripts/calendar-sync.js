@@ -326,7 +326,7 @@ export class CalendarSync {
     const lanes = await this.lanes(tl);
     if (st.laneId && lanes.some(l => l.id === st.laneId)) return st.laneId;
     if (lanes.length) return lanes[0].id;
-    const lane = await this.client.post(this.client.p(`/resources/${tl.resourceId}/docs/${tl.documentId}/lanes`), { name: "Campaign", size: "sm" });
+    const lane = await this.client.post(this.client.p(`/resources/${tl.resourceId}/docs/${tl.documentId}/lanes`), { name: "Campaign", rank: "a0", size: "sm" });
     return lane.id;
   }
 
