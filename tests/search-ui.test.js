@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 // Minimal Foundry stubs so the search window's logic runs under node.
-globalThis.foundry = { applications: { api: { ApplicationV2: class { constructor() {} } } } };
+globalThis.foundry = { applications: { api: { ApplicationV2: class { constructor() {} async close() {} } } } };
 const settings = { apiKey: "k", projectId: "proj" };
 globalThis.game = {
   user: { isGM: true },
@@ -76,5 +76,15 @@ test("Enter on a cleared input opens nothing", async () => {
   app._schedule("  ");
   key(app, "Enter");
   await tick(20);
+  assert.deepEqual(opened, []);
+});
+
+test("closing the window cancels a pending Enter", async () => {
+  const { app, opened } = makeApp({ slow: 100 });
+  app._schedule("slow");
+  key(app, "Enter");
+  await tick(20);
+  await app.close();
+  await tick(150);
   assert.deepEqual(opened, []);
 });

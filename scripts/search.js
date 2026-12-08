@@ -65,6 +65,15 @@ export class LegendKeeperSearch extends ApplicationV2 {
     this._inflight = null;
   }
 
+  /** Closing cancels any pending search and any Enter waiting on one. */
+  async close(options) {
+    this._seq++;
+    clearTimeout(this._timer);
+    this._timer = null;
+    this._inflight = null;
+    return super.close(options);
+  }
+
   client() {
     const engine = game.foundrykeeper?.engine;
     // share the sync's client (and its rate-limit pacing) when this browser runs the sync
