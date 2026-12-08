@@ -372,9 +372,11 @@ export class MapSync {
     // the linked entry may still be on its way to LK
     if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
     const { params, pos } = this.featureParams(note, scene);
+    // baselines are what was sent: a move/retarget made while the request runs stays detectable
+    const target = `${note.entryId ?? ""}|${note.pageId ?? ""}`;
     const f = await this.client.createFeature(flag(scene, "resourceId"), flag(scene, "documentId"), params);
     this.known()[f.id] = 1;
-    await note.update({ [`flags.${MODULE_ID}.featureId`]: f.id, [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.name`]: params.name, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.target`]: `${note.entryId ?? ""}|${note.pageId ?? ""}` }, syncOpt());
+    await note.update({ [`flags.${MODULE_ID}.featureId`]: f.id, [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.name`]: params.name, [`flags.${MODULE_ID}.uri`]: params.uri ?? null, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
     this.E.log(`added pin "${params.name}" to LegendKeeper map "${scene.name}"`);
   }
 

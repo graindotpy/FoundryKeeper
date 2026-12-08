@@ -115,7 +115,8 @@ function runToHtml(r, ctx) {
     if (uuid) html = `@UUID[${uuid}]{${label.replace(/[{}\]]/g, "")}}`;
     else {
       const href = ctx.lkUrl?.(m.resourceId, m.documentId) ?? "#";
-      html = `<a class="fk-lk-mention" href="${escapeHtml(href)}"${attr("data-lk-resource", m.resourceId)}${attr("data-lk-document", m.documentId)}>${escapeHtml(label)}</a>`;
+      // data-lk-default marks a label that is just the target's name (no custom text in LK)
+      html = `<a class="fk-lk-mention" href="${escapeHtml(href)}"${attr("data-lk-resource", m.resourceId)}${attr("data-lk-document", m.documentId)}${m.text ? "" : attr("data-lk-default", label)}>${escapeHtml(label)}</a>`;
     }
     const st = styleOf(r);
     return st ? `<span style="${st}">${html}</span>` : html;
@@ -566,6 +567,9 @@ function inlineRuns(el, marks, c, top = false) {
         if (rid) {
           const mention = { resourceId: rid };
           const did = el.getAttribute("data-lk-document"); if (did) mention.documentId = did;
+          // keep a custom label (or one edited in Foundry); a label that is just the name stays implicit
+          const label = (el.textContent ?? "").trim();
+          if (label && label !== el.getAttribute("data-lk-default")) mention.text = label;
           const run = { mention };
           if (m.color) run.color = m.color;
           if (m.highlight) run.highlight = m.highlight;

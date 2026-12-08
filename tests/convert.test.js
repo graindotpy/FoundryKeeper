@@ -152,6 +152,13 @@ test("images and code inside list items are kept (lifted after the list)", () =>
   assert.equal(b[2].text, "x()");
 });
 
+test("custom labels on unsynced mentions survive; default labels stay implicit", () => {
+  const blocks = [{ kind: "paragraph", content: [{ mention: { resourceId: "other001", text: "the old mill" } }, { text: " and " }, { mention: { resourceId: "other002", name: "Bob" } }] }];
+  const back = htmlToBlocks(blocksToHtml(blocks, ctx), ctx);
+  assert.deepEqual(back[0].content[0], { mention: { resourceId: "other001", text: "the old mill" } });
+  assert.deepEqual(back[0].content[2], { mention: { resourceId: "other002" } });
+});
+
 test("normaliseRuns merges and strips like LK", () => {
   assert.deepEqual(normaliseRuns([{ text: " a" }, { text: "b" }, { text: "", bold: true }, { text: "c ", code: true, bold: true }]),
     [{ text: "ab" }, { text: "c", code: true }]);
