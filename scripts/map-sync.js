@@ -120,6 +120,14 @@ export class MapSync {
     const f = sceneData?.flags?.[MODULE_ID] ?? {};
     const rid = f.resourceId;
     if (!rid || f.exclude || get(S.sceneDeleteAction) !== "delete") return;
+    // outside the configured scene folder: not synced any more, so leave the LK map alone
+    // (a folder deleted in the same operation can't be checked: treat it as in scope)
+    const root = get(S.sceneFolderId);
+    if (root) {
+      const parent = sceneData.folder ? game.folders.get(sceneData.folder) : null;
+      const outside = sceneData.folder ? (parent && parent.id !== root && !parent.ancestors.some(a => a.id === root)) : true;
+      if (outside) return;
+    }
     try {
       // a map imported from LK can share its page with content and other maps: delete only that map
       if (f.importedMap && f.documentId) await this.client.deleteDocument(rid, f.documentId);
