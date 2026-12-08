@@ -144,7 +144,9 @@ export class SyncEngine {
     const run = this.chain.then(async () => {
       try {
         if (!this.running && !force) return; // stopped meanwhile: skip, but still release `pending`
-        return await fn();
+        const out = await fn();
+        await this.saveState(); // persist inventories (known pages/documents/pins) after every task
+        return out;
       }
       catch (err) {
         this.lastError = { t: Date.now(), msg: `${label}: ${err.message ?? err}` };

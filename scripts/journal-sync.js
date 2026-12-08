@@ -474,9 +474,13 @@ export class JournalSync {
       await entry.update({ folder: archive.id, [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
       await this.unlinkPages(entry);
     }
-    for (const [rid, folder] of idx.folders) {
-      if (!gone(rid)) continue;
-      if (!this.inFoundryScope(folder)) { delete known[rid]; continue; } // excluded/out of scope: leave it alone
+    // decide scope before changing anything, then go deepest-first so a parent is handled after
+    // its child folders (which may be deleted, leaving it empty)
+    const goneFolders = [...idx.folders].filter(([rid]) => gone(rid))
+      .map(([rid, folder]) => ({ rid, folder, inScope: this.inFoundryScope(folder) }))
+      .sort((a, b) => b.folder.depth - a.folder.depth);
+    for (const { rid, folder, inScope } of goneFolders) {
+      if (!inScope) { delete known[rid]; continue; } // excluded/out of scope: leave it alone
       delete known[rid];
       if (action === "delete" && !folder.contents.length && !folder.children.length) await folder.delete(syncOpt());
       // kept in Foundry: exclude it, or the offline-create pass would upload it again as new
