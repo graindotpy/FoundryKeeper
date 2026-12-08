@@ -29,6 +29,7 @@ a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Fo
 .foundrykeeper-config .form-fields input[type="url"], .foundrykeeper-config .form-fields input[type="password"] { flex: 1; }
 .foundrykeeper-config .fk-copy-buttons { display: flex; gap: 0.5rem; }
 
+.fk-template-picker .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; }
 /* Sync status panel */
 .fk-status-button { flex: 0 0 auto; position: relative; }
 .fk-status-button .fk-badge:empty { display: none; }

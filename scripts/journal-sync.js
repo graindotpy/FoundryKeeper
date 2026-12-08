@@ -816,6 +816,7 @@ export class JournalSync {
 
   async pushEntryCreate(entry) {
     if (flag(entry, "resourceId") || !this.inFoundryScope(entry)) return;
+    if (flag(entry, "templateId")) return this.pushEntryFromTemplate(entry);
     const ctx = this.converterContext();
     const parentId = await this.parentResourceFor(entry);
     const id = flag(entry, "pendingId") ?? newLkId();
@@ -860,6 +861,66 @@ export class JournalSync {
     }
     for (const p of pages.slice(5)) await this.pushPageCreate(p);
     this.E.log(`created LegendKeeper page "${entry.name}"`);
+  }
+
+  /**
+   * A new entry the GM made from an LK template (flags.foundrykeeper.templateId, set in the create
+   * dialog): LK copies the template into a new page, then its documents become this entry's pages.
+   */
+  async pushEntryFromTemplate(entry) {
+    const templateId = flag(entry, "templateId");
+    // from-template can't create a hidden page, so hiding it takes a PATCH (relay). Without one, a
+    // GM who hides new pages gets a plain hidden page rather than a template copy players can see.
+    if (get(S.createHidden) && !this.E.canPatch("hiding pages made from LegendKeeper templates")) {
+      this.E.warn(`"${entry.name}": made a blank hidden page instead of using the template (needs the relay)`);
+      await entry.update({ [`flags.${MODULE_ID}.-=templateId`]: null }, syncOpt());
+      return this.pushEntryCreate(entry);
+    }
+    const parentId = await this.parentResourceFor(entry);
+    const id = flag(entry, "pendingId") ?? newLkId();
+    if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
+    let r;
+    try {
+      r = await this.client.createResourceFromTemplate({ templateId, id, name: entry.name.slice(0, 500) || "Untitled", ...(parentId ? { parentId } : {}) }, `fk-${id}`);
+    } catch (err) {
+      if (err instanceof LKError && err.code === "DUPLICATE_ID") r = await this.client.getResource(id);
+      else if (err instanceof LKError && (err.status === 404 || err.status === 400)) {
+        // the template is gone (or no longer a template): fall back to a plain page
+        this.E.warn(`LegendKeeper template for "${entry.name}" not found; creating a blank page instead`, err);
+        await entry.update({ [`flags.${MODULE_ID}.-=templateId`]: null }, syncOpt());
+        return this.pushEntryCreate(entry);
+      } else throw err;
+    }
+    if (get(S.createHidden) && !r.isHidden) {
+      await this.client.updateResource(r.id, { isHidden: true });
+    }
+    await entry.update({
+      [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
+      [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+      [`flags.${MODULE_ID}.-=templateId`]: null,
+    }, syncOpt());
+    (this.E.state.known ??= {})[r.id] = 1;
+    // the template's documents become pages, filled from LK
+    // create every page first, so mentions between the copied documents resolve to their pages
+    const knownDocs = (this.E.state.knownDocs ??= {});
+    const created = [];
+    for (const d of this.pageDocs(r)) {
+      let docHidden;
+      try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = true; }
+      const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
+        name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+        ...(docHidden ? { ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE } } : {}),
+        flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString(""), docHidden } },
+      }], syncOpt());
+      knownDocs[d.id] = 1;
+      created.push(page);
+    }
+    await this.E.saveState();
+    const ctx = this.converterContext();
+    for (const page of created) await this.pullPage(page, { ctx, force: true });
+    // pages the GM already added before the sync ran (rare) are pushed as extra documents
+    for (const p of entry.pages) if (p.type === "text" && !flag(p, "documentId") && !flag(p, "exclude")) await this.pushPageCreate(p);
+    this.E.log(`created LegendKeeper page "${entry.name}" from a template`);
   }
 
   async pushPageCreate(page) {
