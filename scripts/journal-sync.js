@@ -157,9 +157,9 @@ export class JournalSync {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
       const f = flags(page);
       const html = page.text?.content ?? "";
-      if (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx)) continue;
+      if (!f.initialPending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
-      if (lk.version !== f.version) {
+      if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
         continue;
       }
@@ -188,6 +188,7 @@ export class JournalSync {
       await this.reconcileDocHidden(page);
       const f = flags(page);
       const html = page.text?.content ?? "";
+      if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
       if (!f.version) { await this.pullPage(page, { ctx, force: true }); continue; } // new page
       const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
       if (!foundryChanged) { await this.pullPage(page, { ctx }); continue; }       // take LK's latest
@@ -543,7 +544,7 @@ export class JournalSync {
   async checkContent(budget, idx, ctx, skip = new Set()) {
     const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
-    const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash") ||
+    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(p.text?.content ?? "") !== flag(p, "hash") ||
       (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
@@ -568,6 +569,11 @@ export class JournalSync {
     this.checked.set(did, Date.now());
     const f = flags(page);
     const html = page.text?.content ?? "";
+    if (f.initialPending) {
+      // the first upload never completed: finish it (LK holds only what we created) rather than
+      // treating LK's empty/initial document as a competing edit
+      return this.pushPage(page, { ctx, lkVersion: lk.version });
+    }
     const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
     const foundryChanged = retryImages || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
     const lkChanged = lk.version !== f.version;
@@ -626,6 +632,7 @@ export class JournalSync {
         [`flags.${MODULE_ID}.hash`]: hashString(expectHtml ?? page.text?.content ?? ""),
         [`flags.${MODULE_ID}.imagePending`]: true,
         [`flags.${MODULE_ID}.imageTry`]: Date.now(),
+        [`flags.${MODULE_ID}.initialPending`]: false,
       }, syncOpt());
       this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
       return;
@@ -637,6 +644,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.blocks`]: lk.blocks,
       [`flags.${MODULE_ID}.hash`]: hashString(html),
       [`flags.${MODULE_ID}.imagePending`]: false,
+      [`flags.${MODULE_ID}.initialPending`]: false,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -764,7 +772,7 @@ export class JournalSync {
     // link pages to the created documents (same order), then pull them back for block ids
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
     for (let i = 0; i < first.length && i < docs.length; i++) {
-      await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name }, syncOpt());
+      await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
       await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
     }
@@ -790,7 +798,8 @@ export class JournalSync {
       const d = await this.client.createDocument(rid, { name: page.name.slice(0, 500) || "Page", type: "page" }, `fk-${page.uuid.replace(/[^A-Za-z0-9._-]/g, "-")}`);
       docId = d.id;
     }
-    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null }, syncOpt());
+    // initialPending: the LK document exists but our first upload hasn't been confirmed yet
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
     (this.E.state.knownDocs ??= {})[docId] = 1;
     const html = page.text?.content ?? "";
     const blocks = await this.pageBlocks(page, ctx);
