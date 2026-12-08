@@ -29,6 +29,43 @@ a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Fo
 .foundrykeeper-config .form-fields input[type="url"], .foundrykeeper-config .form-fields input[type="password"] { flex: 1; }
 .foundrykeeper-config .fk-copy-buttons { display: flex; gap: 0.5rem; }
 
+.fk-template-picker .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; }
+/* Sync status panel */
+.fk-status-button { flex: 0 0 auto; position: relative; }
+.fk-status-button .fk-badge:empty { display: none; }
+.fk-status-button .fk-badge {
+  position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--color-level-error, #c33); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
+}
+.foundrykeeper-status .window-content { display: block; overflow-y: auto; }
+.foundrykeeper-status section { border-bottom: 1px solid var(--color-border-light-2, #8884); padding: 0.25rem 0 0.5rem; }
+.foundrykeeper-status h3 { display: flex; align-items: center; gap: 0.4rem; margin: 0.3rem 0; }
+.foundrykeeper-status h3 .fk-small { margin-left: auto; flex: 0 0 auto; width: auto; font-size: 12px; }
+.foundrykeeper-status .fk-count { font-size: 12px; opacity: 0.7; font-weight: normal; }
+.foundrykeeper-status .hint, .foundrykeeper-status .fk-empty { font-size: 12px; opacity: 0.75; margin: 0.2rem 0; }
+.foundrykeeper-status .fk-summary { display: flex; align-items: center; gap: 0.5rem; }
+.foundrykeeper-status .fk-summary p { flex: 1; margin: 0; }
+.foundrykeeper-status .fk-buttons { display: flex; gap: 0.3rem; flex: 0 0 auto; }
+.foundrykeeper-status .fk-buttons button { width: auto; flex: 0 0 auto; }
+.foundrykeeper-status .fk-list { list-style: none; margin: 0; padding: 0; }
+.foundrykeeper-status .fk-list > li { padding: 0.3rem 0.2rem; border-top: 1px solid var(--color-border-light-2, #8882); }
+.foundrykeeper-status .fk-row { display: flex; align-items: center; gap: 0.5rem; }
+.foundrykeeper-status .fk-row > :first-child { flex: 1; }
+.foundrykeeper-status .fk-meta, .foundrykeeper-status .fk-side { font-size: 12px; opacity: 0.7; font-weight: normal; }
+.foundrykeeper-status .fk-errmsg { font-size: 12px; color: var(--color-level-error, #c33); margin: 0.15rem 0 0 1.3rem; word-break: break-word; }
+.foundrykeeper-status .fk-queue .fk-running { font-weight: bold; }
+.foundrykeeper-status .fk-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-top: 0.4rem; }
+.foundrykeeper-status .fk-col { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.foundrykeeper-status .fk-col h4 { margin: 0; font-size: 13px; }
+.foundrykeeper-status .fk-text {
+  flex: 1; max-height: 22rem; overflow-y: auto; padding: 0.3rem 0.5rem; font-size: 13px;
+  border: 1px solid var(--color-border-light-2, #8886); border-radius: 4px; background: var(--color-cool-5-50, #0001);
+}
+.foundrykeeper-status .fk-text .fk-diff { background: rgba(245, 158, 11, 0.22); outline: 2px solid rgba(245, 158, 11, 0.35); border-radius: 2px; }
+.foundrykeeper-status .fk-compare-foot a, .foundrykeeper-status .fk-toggle { cursor: pointer; }
+.foundrykeeper-status .fk-log { max-height: 10rem; overflow-y: auto; font-size: 12px; margin: 0; padding-left: 1.2rem; }
+.foundrykeeper-status .fk-log time { opacity: 0.6; margin-right: 0.3rem; }
+
 /* Actor → LegendKeeper page picker */
 .foundrykeeper-link-picker .window-content { gap: 0.4rem; }
 .foundrykeeper-link-picker .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; margin: 0; }
