@@ -233,7 +233,12 @@ try {
     const txt = await page.textContent("#foundrykeeper-calendar");
     assert.match(txt, /calendar-sync test: Campaign timeline/);
     assert.match(txt, /Greyhawk/);
-    if (process.env.SHOT) await page.locator("#foundrykeeper-calendar").screenshot({ path: process.env.SHOT });
+    if (process.env.SHOT) {
+      // a page screenshot clipped to the window skips the element-stability wait, which headless SwiftShader can stall
+      const box = await page.locator("#foundrykeeper-calendar").boundingBox();
+      await page.screenshot({ path: process.env.SHOT, clip: box ?? undefined, animations: "disabled", timeout: 60000 })
+        .catch(e => console.log(`   (screenshot skipped: ${e.message.split("\n")[0]})`));
+    }
     await ev(() => foundry.applications.instances.get("foundrykeeper-calendar")?.close());
   });
 } finally {
