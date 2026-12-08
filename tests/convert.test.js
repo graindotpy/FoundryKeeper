@@ -145,6 +145,13 @@ test("removing an HTML-expressible property isn't undone by the cache", () => {
   assert.equal(back[1].children[0].children[0].colspan, undefined);
 });
 
+test("images and code inside list items are kept (lifted after the list)", () => {
+  const b = htmlToBlocks(`<ul><li>Clue<img src="clue.png"></li><li><p>Run</p><pre><code>x()</code></pre></li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["bulletList", "image", "code"]);
+  assert.equal(b[1].url, "clue.png");
+  assert.equal(b[2].text, "x()");
+});
+
 test("normaliseRuns merges and strips like LK", () => {
   assert.deepEqual(normaliseRuns([{ text: " a" }, { text: "b" }, { text: "", bold: true }, { text: "c ", code: true, bold: true }]),
     [{ text: "ab" }, { text: "c", code: true }]);

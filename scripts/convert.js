@@ -460,6 +460,8 @@ function flattenToParagraphs(b, c) {
   if (b.kind === "heading") return [{ kind: "paragraph", content: (b.content ?? []).map(r => ("text" in r ? { ...r, bold: true } : r)) }];
   if (Array.isArray(b.children)) return b.children.flatMap(k => flattenToParagraphs(k, c));
   if (Array.isArray(b.content)) return [{ kind: "paragraph", content: b.content }];
+  // images, code, rules and other leaf blocks can't sit here: lift them out rather than drop them
+  (c?.hoisted ?? c?.lateSecrets ?? []).push(b);
   return [];
 }
 
