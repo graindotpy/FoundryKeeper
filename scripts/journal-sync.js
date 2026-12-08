@@ -191,7 +191,8 @@ export class JournalSync {
       const html = page.text?.content ?? "";
       if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
       if (!f.version) { await this.pullPage(page, { ctx, force: true }); continue; } // new page
-      const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
+      // pending images are local content LK doesn't have: never pull placeholders over them
+      const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
       if (!foundryChanged) { await this.pullPage(page, { ctx }); continue; }       // take LK's latest
       // Edited in Foundry. This copy never writes to LK: unchanged in LK -> keep the Foundry text
       // (ongoing sync pushes it later); changed in LK too -> LK wins only under the LK-wins policy,
@@ -743,7 +744,7 @@ export class JournalSync {
       name: `${page.name} (Foundry copy ${stamp})`, type: "text",
       text: { content: mine, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
       // a backup for the GM to review: never visible to players, whatever the entry allows
-      ownership: { ...(page.toObject().ownership ?? {}), default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE },
+      ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE }, // no player grants copied over
       flags: { [MODULE_ID]: { exclude: true } },
     }], syncOpt());
     await this.applyLk(page, lk, ctx, { expectHtml: mine });
