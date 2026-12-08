@@ -24,6 +24,7 @@
 import { spawn, execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -50,6 +51,8 @@ const status = async m => { try { return await (await fetch(`${url(m)}/api/statu
 const keyFile = m => m?.keyFile ?? join(SECRETS, "lkAPIKey.txt");
 const projectOf = m => m?.project ?? PROJECT;
 const lkKey = m => readFileSync(keyFile(m), "utf8").trim();
+// identifies the key itself (two files holding one key share one budget) without writing the key anywhere
+const keyId = m => createHash("sha256").update(lkKey(m)).digest("hex").slice(0, 12);
 const rootName = name => `FK E2E Root ${name}`;
 
 /** Directory link: a junction on Windows (no admin needed), a symlink elsewhere. */
@@ -192,7 +195,7 @@ const RUNS_PER_HOUR = Number(process.env.FK_LK_RUNS_PER_HOUR ?? 2);
 function recentRuns(m) {
   const f = join(HOME, "lk-runs.log"), since = Date.now() - 3600_000;
   const lines = existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean) : [];
-  return { f, n: lines.map(l => l.split("\t")).filter(([t, k]) => k === keyFile(m) && Date.parse(t) > since).length };
+  return { f, n: lines.map(l => l.split("\t")).filter(([t, k]) => k === keyId(m) && Date.parse(t) > since).length };
 }
 
 async function reset(name) {
@@ -260,7 +263,7 @@ async function run(name, which = "e2e", moduleDir) {
   if (which === "e2e") { // the hourly balance is usually hidden behind the per-minute window: count our own runs too
     const { f, n } = recentRuns(m);
     if (n >= RUNS_PER_HOUR) die(`${n} full e2e run(s) already started on this LK key in the last hour (limit ${RUNS_PER_HOUR}, FK_LK_RUNS_PER_HOUR)`);
-    writeFileSync(f, `${new Date().toISOString()}\t${keyFile(m)}\t${name}\n`, { flag: "a" });
+    writeFileSync(f, `${new Date().toISOString()}\t${keyId(m)}\t${name}\n`, { flag: "a" });
   }
   await start(name); await reset(name);
   const r = spawnSync(process.execPath, [join(m.module, tests[which])], { stdio: "inherit", env: { ...process.env,
