@@ -161,6 +161,12 @@ npm test                  # converter, coordinate and calendar unit tests (node:
 
 `tests/e2e/calendar-lk-check.mjs` checks the calendar arithmetic against LegendKeeper's own date resolution (scratch project only), and `tests/e2e/calendar-e2e.mjs` tests calendar sync in a live world.
 
+### Releases
+
+Every merge to `main` publishes a GitHub release automatically (`.github/workflows/release.yml`): it runs the tests, sets the version to `MAJOR.MINOR` from `module.json` plus the workflow's run number (`0.1.12`, `0.1.13`, …), zips the module and attaches `module.json` and the zip. Foundry's manifest URL always points at the latest release, so **Check for Updates** in Foundry's Add-on Modules picks up each merge. To start a new minor or major version, change `version` in `module.json` (only `MAJOR.MINOR` is used). You can also run the workflow by hand from the Actions tab.
+
+Installing from the manifest URL needs the repository to be public: Foundry downloads it without signing in to GitHub.
+
 Code map:
 
 - `scripts/lk-client.js`: LegendKeeper API client (pacing, retries, relay for PATCH, image upload)
