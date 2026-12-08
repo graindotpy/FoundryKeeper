@@ -35,6 +35,7 @@ Foundry (GM's browser)                                    LegendKeeper
 | Hidden document | Page with no player access (follows later hide/un-hide too) |
 | Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
 | Map pin linked to a page | Map note linked to that page's entry |
+| Order of sibling pages (`rank`) | `sort` of the entries, and separately the subfolders, in a folder (both ways; a page's own content entry sorts first in its folder) |
 
 Foundry allows folders four deep; deeper LegendKeeper pages go into the deepest folder.
 
@@ -79,12 +80,14 @@ Switching the world to a different LegendKeeper project unlinks everything first
 - When a scene is deleted: keep its LegendKeeper map (default) or delete it
 - Player access for imported pages (default: none)
 - Hide new LegendKeeper pages created from Foundry
-- Which side wins a conflict
+- Sync page order within folders (default on)
+- Which side wins a conflict (also used when the order changed on both sides)
 
 ### Day to day
 
 - **LegendKeeper** button in the Journal sidebar: sync now (shift-click or right-click for the settings and log).
 - Journal and scene sheets get **Open in LegendKeeper** in their header menu; journal entries also get **Sync with LegendKeeper now**.
+- **Actors can be linked to a LegendKeeper page** for reference: GMs pick **Link to LegendKeeper page** in the actor sheet's header menu (or right-click the actor) and search, or paste a page link. The sheet then offers **Open in LegendKeeper**, and **Open linked journal entry** when that page is synced. Nothing is copied between the actor and the page.
 - Right-click an entry, folder or scene → **Toggle LegendKeeper sync** to exclude it.
 - `game.foundrykeeper.syncNow()` from the console.
 
@@ -92,7 +95,7 @@ Switching the world to a different LegendKeeper project unlinks everything first
 
 - LegendKeeper allows 300 API requests a minute per key (120 writes). The module paces itself under that. A large first import (hundreds of pages) takes a few minutes.
 - Only `text` journal pages sync. Image, PDF and video pages stay in Foundry.
-- Sort order within folders isn't synced.
+- Foundry always lists subfolders before entries, so page order is kept per kind: entries follow the LegendKeeper order of the entries and folders the order of the folders. Reordering in Foundry moves the page just after its previous entry (or folder) in LegendKeeper. A Foundry folder set to sort alphabetically still shows A–Z; set it to manual to see the LegendKeeper order (folders the sync creates start manual). The order of journal pages within one entry (LegendKeeper document tabs) isn't synced.
 
 ## Development
 
@@ -102,7 +105,7 @@ npm test                  # converter + coordinate unit tests (node:test, linked
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (36 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (37 checks: imports, pushes, edits, renames, folders, page order, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 Code map:
 
@@ -113,4 +116,5 @@ Code map:
 - `scripts/geometry.js`: map coordinates
 - `scripts/engine.js`: leader election, queue, polling, hooks
 - `scripts/ui.js`: settings window, sidebar button, header and context menu entries
+- `scripts/actor-link.js`: actor → LegendKeeper page links (reference only)
 - `relay/`: the PATCH relay (Cloudflare Worker and Node versions)

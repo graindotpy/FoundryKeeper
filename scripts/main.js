@@ -6,6 +6,7 @@ import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerPinVisibility } from "./pin-visibility.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { registerActorLinks } from "./actor-link.js";
 import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
 
 const SOCKET = `module.${MODULE_ID}`;
@@ -20,6 +21,7 @@ function init() {
   registerDirectoryButton();
   registerDocumentControls();
   registerPinVisibility();
+  registerActorLinks();
   registerSearchButton();
   // keybindings can only be registered during init
   if (!game.ready) registerSearchKeybinding();
