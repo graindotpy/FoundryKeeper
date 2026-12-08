@@ -590,9 +590,12 @@ export class JournalSync {
       // treating LK's empty/initial document as a competing edit
       return this.pushPage(page, { ctx, lkVersion: lk.version });
     }
+    // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
+    // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
     const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
-    const foundryChanged = retryImages || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
+    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
     const lkChanged = lk.version !== f.version;
+    if (f.imagePending && !lkChanged && !retryImages && hashString(html) === f.hash) return;
     if (!foundryChanged && !lkChanged) {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
@@ -752,13 +755,18 @@ export class JournalSync {
     return r.id;
   }
 
+  /** Create (or recover an earlier attempt's) resource. `_recovered` is set when it already existed. */
   async createResourceIdempotent(params) {
+    let r;
     try {
-      return await this.client.createResource(params, `fk-${params.id}`);
+      r = await this.client.createResource(params, `fk-${params.id}`);
+      if (!r._replay) return r;
     } catch (err) {
-      if (err instanceof LKError && err.code === "DUPLICATE_ID") return this.client.getResource(params.id);
-      throw err;
+      if (!(err instanceof LKError && err.code === "DUPLICATE_ID")) throw err;
+      r = await this.client.getResource(params.id);
     }
+    Object.defineProperty(r, "_recovered", { value: true, enumerable: false });
+    return r;
   }
 
   async pushEntryCreate(entry) {
@@ -790,7 +798,12 @@ export class JournalSync {
     for (let i = 0; i < first.length && i < docs.length; i++) {
       await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
-      await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
+      if (r._recovered) {
+        // an earlier attempt created the resource with an older draft: upload the current text
+        await this.pushPage(first[i], { ctx: this.converterContext() });
+      } else {
+        await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
+      }
     }
     for (const p of pages.slice(5)) await this.pushPageCreate(p);
     this.E.log(`created LegendKeeper page "${entry.name}"`);

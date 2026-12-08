@@ -119,6 +119,8 @@ export class LKClient {
       if (json && typeof json === "object" && !Array.isArray(json)) {
         const etag = res.headers.get("etag");
         if (etag) Object.defineProperty(json, "_etag", { value: etag, enumerable: false });
+        // a replayed idempotent write: the body is the first attempt's result, not this request's
+        if (res.headers.get("idempotent-replay")) Object.defineProperty(json, "_replay", { value: true, enumerable: false });
       }
       return json;
     }
