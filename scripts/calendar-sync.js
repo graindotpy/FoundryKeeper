@@ -231,11 +231,14 @@ export class CalendarSync {
       // newly linked (or re-linked elsewhere): forget the old marker
       Object.assign(st, { timeline: `${tl.resourceId}/${tl.documentId}`, eventId: null, laneId: null, minutes: null });
     }
+    // the link can change (unlink, another timeline) while a request is in flight: re-check after each
+    const key = cget(CS.timeline);
+    const live = () => cget(CS.timeline) === key && !!current;
     const doc = await this.timelineDocument(tl);
-    if (!doc) return;
-    await this.refreshSpec(doc.calendarId || "gregorian");
-    if (!current) return;
-    await this.reconcileDate(tl, st);
+    if (!doc || !live()) return;
+    await this.refreshSpec(doc.calendarId || "gregorian", live);
+    if (!live()) return;
+    await this.reconcileDate(tl, st, live);
     await this.E.saveState();
   }
 
@@ -256,21 +259,23 @@ export class CalendarSync {
   }
 
   /** Store the timeline's calendar in the world setting when it changed (every client rebuilds its calendar). */
-  async refreshSpec(calendarId) {
+  async refreshSpec(calendarId, live = () => true) {
     const saved = cget(CS.spec);
     const res = await this.client.get(this.client.p("/calendars"));
     const spec = (res.data ?? []).find(c => c.id === calendarId) ?? (res.data ?? []).find(c => c.id === "gregorian");
     if (!spec) throw new Error(`LegendKeeper calendar ${calendarId} not found`);
     if (saved?.id === spec.id && saved?.version === spec.version) return;
+    if (!live()) return; // relinked meanwhile: this calendar is no longer the world's
     await cset(CS.spec, spec);
     this.E.log(`calendar: using LegendKeeper calendar "${spec.name}"`);
   }
 
-  async reconcileDate(tl, st) {
+  async reconcileDate(tl, st, live = () => true) {
     let event = st.eventId ? await this.getEvent(tl, st.eventId) : null;
     // first link, or the marker was deleted in LK: adopt an existing marker if there is one
     const adopted = !event;
-    if (adopted) event = await this.findMarker(tl);
+    if (adopted && live()) event = await this.findMarker(tl);
+    if (!live()) return;
     // read Foundry's time only now, after the lookups, so a change made meanwhile is not missed
     const foundryMinutes = minutesFromWorldTime(game.time.worldTime);
     if (adopted) {
