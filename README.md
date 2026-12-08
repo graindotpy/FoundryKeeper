@@ -53,7 +53,7 @@ If a page changed on both sides since the last sync, the "When a page changed in
 1. **Install** the module from its manifest URL: `https://github.com/graindotpy/foundrykeeper/releases/latest/download/module.json`, and enable it in your world.
 2. **Get an API key** in LegendKeeper: Project Settings → Developers → API Keys. The project owner needs a paid plan.
 3. **Relay** (recommended): deploy [`relay/worker.js`](relay/worker.js) as a Cloudflare Worker (or run [`relay/server.mjs`](relay/server.mjs) anywhere with Node 18+; there's a Dockerfile). Set `ALLOWED_ORIGINS` to the address(es) you open Foundry at, e.g. `https://foundry.example.com,http://192.168.1.10:30000`. If Foundry is served over HTTPS, the relay must be HTTPS too.
-4. In Foundry, click **LegendKeeper** at the top of the Journal sidebar (or Configure Settings → FoundryKeeper → Connect LegendKeeper). Paste the key, click Connect, choose the project, fill in the relay URL, and optionally limit the sync to one LegendKeeper page and/or one Foundry folder. Tick **Sync enabled** and Save.
+4. In Foundry, click **LegendKeeper** at the top of the Journal sidebar (or Configure Settings → FoundryKeeper → Connect LegendKeeper). Paste the key, click Connect, choose the project, fill in the relay URL, and optionally limit the sync to one LegendKeeper page, one journal folder and/or one scene folder. Tick **Sync enabled** and Save.
 
 The first sync imports every LegendKeeper page in scope and uploads every Foundry journal entry and scene in scope. Try it on a copy of your world first.
 

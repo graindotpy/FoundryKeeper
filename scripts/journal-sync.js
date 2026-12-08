@@ -27,6 +27,7 @@ import { newLkId, LKError } from "./lk-client.js";
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
 const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
 const ARCHIVE_FOLDER = "LegendKeeper (deleted)";
+const IMAGE_RETRY_MS = 15 * 60 * 1000;
 
 export class JournalSync {
   constructor(engine) {
@@ -45,7 +46,8 @@ export class JournalSync {
     const entries = new Map(), folders = new Map(), pages = new Map();
     for (const e of game.journal) {
       const rid = flag(e, "resourceId");
-      if (rid) entries.set(rid, e);
+      if (!rid) continue; // pages of an unlinked entry don't hold on to LK documents
+      entries.set(rid, e);
       for (const p of e.pages) { const d = flag(p, "documentId"); if (d) pages.set(d, p); }
     }
     for (const f of game.folders) {
@@ -156,9 +158,9 @@ export class JournalSync {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
       const f = flags(page);
       const html = page.text?.content ?? "";
-      if (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx)) continue;
+      if (!f.initialPending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
-      if (lk.version !== f.version) {
+      if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
         continue;
       }
@@ -187,6 +189,7 @@ export class JournalSync {
       await this.reconcileDocHidden(page);
       const f = flags(page);
       const html = page.text?.content ?? "";
+      if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
       if (!f.version) { await this.pullPage(page, { ctx, force: true }); continue; } // new page
       const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
       if (!foundryChanged) { await this.pullPage(page, { ctx }); continue; }       // take LK's latest
@@ -242,7 +245,7 @@ export class JournalSync {
     const createdPages = [];
     const idx = this.index();
     const syncRoot = this.syncFolder();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     const ownershipFor = r => ({ default: r.isHidden ? 0 : Number(get(S.playerOwnership) ?? 0) });
 
     for (const r of scope.order) {
@@ -261,6 +264,8 @@ export class JournalSync {
       for (let p = r.parentId; p && scope.inScope.has(p); p = scope.inScope.get(p).parentId) {
         const f = idx.folders.get(p); if (f) { parentFolder = f; break; }
       }
+      // the destination folder (or one above it) is excluded: don't import new descendants into it
+      if (parentFolder && parentFolder.id !== syncRoot?.id && !this.inFoundryScope(parentFolder)) return;
       // previously known but now missing in Foundry: deleted in Foundry while offline -> handled in pushOfflineChanges
       const wasKnown = !!known[r.id];
       let folder = idx.folders.get(r.id);
@@ -306,17 +311,20 @@ export class JournalSync {
             if (p.parent?.id !== entry.id) continue; // moved between entries: leave it
             if (d.name && d.name !== flag(p, "name") && d.name !== p.name) {
               await p.update({ name: d.name, [`flags.${MODULE_ID}.name`]: d.name }, syncOpt());
+            } else if (d.name === flag(p, "name") && p.name !== flag(p, "name") && !this.E.pullOnly && this.inFoundryScope(entry)) {
+              await this.pushPageMeta(p); // renamed in Foundry while no sync leader was online
             }
             knownDocs[d.id] = 1;
             continue;
           }
           // linked before but its page is gone: deleted in Foundry while no sync leader was online
           if (knownDocs[d.id] && !this.E.pullOnly) {
-            delete knownDocs[d.id];
             if (get(S.foundryDeleteAction) === "delete") {
+              // the record is dropped only once LK confirms; a failure retries next cycle
               await this.pushPageDelete({ name: d.name, flags: { [MODULE_ID]: { documentId: d.id } } }, entry);
               continue;
             }
+            delete knownDocs[d.id]; // "keep the LK page": import it again
           }
           // a document hidden in LK (GM-only) becomes a page players can't see, whatever the entry
           // allows; if its visibility can't be read, fail closed (GM-only until a later check says otherwise)
@@ -355,10 +363,11 @@ export class JournalSync {
     }
     if (lkRenamed || update.name) update[`flags.${MODULE_ID}.name`] = r.name;
     if (!lkRenamed && fRenamed && doc.name !== r.name && !this.E.pullOnly && this.E.canPatch("renaming LegendKeeper pages")) {
-      // renamed in Foundry while we were away
-      await this.client.updateResource(r.id, { name: doc.name });
-      r.name = doc.name;
-      update[`flags.${MODULE_ID}.name`] = doc.name;
+      // renamed in Foundry while we were away; the baseline is the name actually sent
+      const sent = doc.name;
+      await this.client.updateResource(r.id, { name: sent });
+      r.name = sent;
+      update[`flags.${MODULE_ID}.name`] = sent;
     }
     const lkMoved = (r.parentId ?? null) !== (f.parentId ?? null);
     const curFolderId = doc.documentName === "Folder" ? doc.folder?.id ?? null : doc.folder?.id ?? null;
@@ -380,6 +389,8 @@ export class JournalSync {
       }
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
+    const recorded = update[`flags.${MODULE_ID}.name`];
+    if (recorded !== undefined && doc.name !== recorded && !this.E.pullOnly) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));
   }
 
   /**
@@ -393,23 +404,28 @@ export class JournalSync {
     this.docCache ??= new Map();
     let c = this.docCache.get(rid);
     if (!c || Date.now() - c.t > 60000) {
-      try { c = { t: Date.now(), docs: (await this.client.getResource(rid)).documents ?? [] }; }
+      try { const res = await this.client.getResource(rid); c = { t: Date.now(), docs: res.documents ?? [], isHidden: !!res.isHidden }; }
       catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
       this.docCache.set(rid, c);
     }
+    // the whole page's visibility first (a sheet-open refresh can run before the next full poll)
+    await this.reconcileHidden(page.parent, { isHidden: c.isHidden });
     const d = c.docs.find(x => x.id === did);
     if (!d) return;
     const now = !!d.isHidden, was = flag(page, "docHidden");
-    if (now === !!was && was !== undefined) return;
     const L = CONST.DOCUMENT_OWNERSHIP_LEVELS;
-    const update = { [`flags.${MODULE_ID}.docHidden`]: now };
-    if (now && (page.ownership?.default ?? L.INHERIT) !== L.NONE) {
-      update["ownership.default"] = L.NONE;
-      this.E.log(`"${page.parent.name} / ${page.name}" was hidden in LegendKeeper; removed player access`);
-    } else if (!now && was === true) {
-      update["ownership.default"] = L.INHERIT;
+    let update = null;
+    if (now) {
+      // enforced on every check, so a grant given to a player later is taken away again
+      update = gmOnlyUpdate(page);
+      if (update) this.E.log(`"${page.parent.name} / ${page.name}" is hidden in LegendKeeper; removed player access`);
+      if (was !== true) (update ??= {})[`flags.${MODULE_ID}.docHidden`] = true;
+    } else if (was === true) {
+      update = { ...restoreUpdate(page, L.INHERIT), [`flags.${MODULE_ID}.docHidden`]: false };
+    } else if (was === undefined) {
+      update = { [`flags.${MODULE_ID}.docHidden`]: false };
     }
-    await page.update(update, syncOpt());
+    if (update) await page.update(update, syncOpt());
   }
 
   /**
@@ -419,16 +435,17 @@ export class JournalSync {
   async reconcileHidden(entry, r) {
     const was = flag(entry, "hidden");
     const now = !!r.isHidden;
-    if (was === now) return;
-    const update = { [`flags.${MODULE_ID}.hidden`]: now };
-    const NONE = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
-    if (now && (entry.ownership?.default ?? NONE) > NONE) {
-      update["ownership.default"] = NONE;
-      this.E.log(`"${entry.name}" was hidden in LegendKeeper; removed player access`);
-    } else if (!now && was === true) {
-      update["ownership.default"] = Number(get(S.playerOwnership) ?? 0);
+    let update = null;
+    if (now) {
+      update = gmOnlyUpdate(entry);
+      if (update) this.E.log(`"${entry.name}" is hidden in LegendKeeper; removed player access`);
+      if (was !== true) (update ??= {})[`flags.${MODULE_ID}.hidden`] = true;
+    } else if (was === true) {
+      update = { ...restoreUpdate(entry, Number(get(S.playerOwnership) ?? 0)), [`flags.${MODULE_ID}.hidden`]: false };
+    } else if (was === undefined) {
+      update = { [`flags.${MODULE_ID}.hidden`]: false };
     }
-    await entry.update(update, syncOpt());
+    if (update) await entry.update(update, syncOpt());
   }
 
   /**
@@ -453,25 +470,41 @@ export class JournalSync {
   async applyLkDeletions(scope) {
     const action = get(S.lkDeleteAction);
     const idx = this.index();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     const gone = rid => !scope.inScope.has(rid);
     for (const [rid, entry] of idx.entries) {
       if (!gone(rid)) continue;
       if (!this.inFoundryScope(entry)) { delete known[rid]; continue; } // excluded: leave it alone
       this.E.log(`"${entry.name}" was deleted in (or moved out of) LegendKeeper`);
       delete known[rid];
-      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); continue; }
+      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); await this.unlinkPages(entry); continue; }
       if (action === "delete") { await entry.delete(syncOpt()); continue; }
       const archive = await this.archiveFolder();
       await entry.update({ folder: archive.id, [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+      await this.unlinkPages(entry);
     }
-    for (const [rid, folder] of idx.folders) {
-      if (!gone(rid)) continue;
+    // decide scope before changing anything, then go deepest-first so a parent is handled after
+    // its child folders (which may be deleted, leaving it empty)
+    const goneFolders = [...idx.folders].filter(([rid]) => gone(rid))
+      .map(([rid, folder]) => ({ rid, folder, inScope: this.inFoundryScope(folder) }))
+      .sort((a, b) => b.folder.depth - a.folder.depth);
+    for (const { rid, folder, inScope } of goneFolders) {
+      if (!inScope) { delete known[rid]; continue; } // excluded/out of scope: leave it alone
       delete known[rid];
       if (action === "delete" && !folder.contents.length && !folder.children.length) await folder.delete(syncOpt());
       // kept in Foundry: exclude it, or the offline-create pass would upload it again as new
       else await folder.update({ [`flags.${MODULE_ID}.-=resourceId`]: null, [`flags.${MODULE_ID}.exclude`]: true }, syncOpt());
     }
+  }
+
+  /** Drop the LK document links of an entry's pages (the entry itself was unlinked). */
+  async unlinkPages(entry) {
+    const ups = entry.pages.filter(p => flag(p, "documentId")).map(p => ({
+      _id: p.id, [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.-=version`]: null,
+      [`flags.${MODULE_ID}.-=initialPending`]: null,
+    }));
+    for (const u of ups) delete this.E.state.knownDocs?.[entry.pages.get(u._id).flags[MODULE_ID].documentId];
+    if (ups.length) await entry.updateEmbeddedDocuments("JournalEntryPage", ups, syncOpt());
   }
 
   async archiveFolder() {
@@ -491,13 +524,17 @@ export class JournalSync {
 
   async pushOfflineChanges(scope, initial, { deletions = true } = {}) {
     const idx = this.index();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     // deleted in Foundry while offline: known, still in LK, no entry or folder
+    // deepest first, so a deleted folder's children go before the folder itself (no HAS_CHILDREN)
+    const depth = rid => { let d = 0; for (let r = scope.inScope.get(rid); r?.parentId && scope.inScope.has(r.parentId); r = scope.inScope.get(r.parentId)) d++; return d; };
+    const missing = [];
     for (const rid of deletions ? Object.keys(known) : []) {
       if (!scope.inScope.has(rid)) { delete known[rid]; continue; }
       if (idx.entries.has(rid) || idx.folders.has(rid)) continue;
-      await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
+      missing.push(rid);
     }
+    for (const rid of missing.sort((a, b) => depth(b) - depth(a))) await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
     // folders and entries created in Foundry while offline (and everything on the first run)
     for (const f of game.folders) {
       if (f.type === "JournalEntry" && !flag(f, "resourceId") && this.inFoundryScope(f)) await this.pushFolderCreate(f);
@@ -513,7 +550,7 @@ export class JournalSync {
   }
 
   async deleteLkResource(rid, name) {
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     if (get(S.foundryDeleteAction) !== "delete") { delete known[rid]; return; }
     try {
       await this.client.deleteResource(rid);
@@ -536,7 +573,8 @@ export class JournalSync {
   async checkContent(budget, idx, ctx, skip = new Set()) {
     const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
-    const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash"));
+    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(p.text?.content ?? "") !== flag(p, "hash") ||
+      (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
     for (const p of dirty) await this.syncPage(p, { ctx });
@@ -560,8 +598,17 @@ export class JournalSync {
     this.checked.set(did, Date.now());
     const f = flags(page);
     const html = page.text?.content ?? "";
-    const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
+    if (f.initialPending) {
+      // the first upload never completed: finish it (LK holds only what we created) rather than
+      // treating LK's empty/initial document as a competing edit
+      return this.pushPage(page, { ctx, lkVersion: lk.version });
+    }
+    // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
+    // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
+    const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
+    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
     const lkChanged = lk.version !== f.version;
+    if (f.imagePending && !lkChanged && !retryImages && hashString(html) === f.hash) return;
     if (!foundryChanged && !lkChanged) {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
@@ -608,12 +655,28 @@ export class JournalSync {
       this.E.log(`"${page.parent.name} / ${page.name}" was edited in Foundry meanwhile; kept the Foundry text`);
       return;
     }
+    if (pushed && this.lossy?.has(page.id)) {
+      // Some images couldn't be uploaded, so LK got placeholders: record the push but keep the
+      // Foundry text (with its images); the upload is retried later (imagePending).
+      await page.update({
+        [`flags.${MODULE_ID}.version`]: lk.version,
+        [`flags.${MODULE_ID}.blocks`]: lk.blocks,
+        [`flags.${MODULE_ID}.hash`]: hashString(expectHtml ?? page.text?.content ?? ""),
+        [`flags.${MODULE_ID}.imagePending`]: true,
+        [`flags.${MODULE_ID}.imageTry`]: Date.now(),
+        [`flags.${MODULE_ID}.initialPending`]: false,
+      }, syncOpt());
+      this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
+      return;
+    }
     const html = blocksToHtml(lk.blocks, ctx);
     await page.update({
       "text.content": html,
       [`flags.${MODULE_ID}.version`]: lk.version,
       [`flags.${MODULE_ID}.blocks`]: lk.blocks,
       [`flags.${MODULE_ID}.hash`]: hashString(html),
+      [`flags.${MODULE_ID}.imagePending`]: false,
+      [`flags.${MODULE_ID}.initialPending`]: false,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -628,6 +691,9 @@ export class JournalSync {
     const urls = collectImageUrls(blocks);
     const map = new Map();
     for (const u of urls) map.set(u, await this.E.assetUrl(u));
+    // an image that couldn't be uploaded becomes a placeholder in LK only; see applyLk
+    this.lossy ??= new Set();
+    if ([...map.values()].some(v => !v)) this.lossy.add(page.id); else this.lossy.delete(page.id);
     return mapImageUrls(blocks, u => map.get(u) ?? null);
   }
 
@@ -641,7 +707,7 @@ export class JournalSync {
     const html = page.text?.content ?? "";
     const f = flags(page);
     const blocks = await this.pageBlocks(page, ctx);
-    if (f.blocks && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
+    if (f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
       await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
     }
@@ -697,18 +763,23 @@ export class JournalSync {
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
     }, syncOpt());
-    this.E.state.known[r.id] = 1;
+    (this.E.state.known ??= {})[r.id] = 1;
     this.E.log(`created LegendKeeper page "${folder.name}" for folder`);
     return r.id;
   }
 
+  /** Create (or recover an earlier attempt's) resource. `_recovered` is set when it already existed. */
   async createResourceIdempotent(params) {
+    let r;
     try {
-      return await this.client.createResource(params, `fk-${params.id}`);
+      r = await this.client.createResource(params, `fk-${params.id}`);
+      if (!r._replay) return r;
     } catch (err) {
-      if (err instanceof LKError && err.code === "DUPLICATE_ID") return this.client.getResource(params.id);
-      throw err;
+      if (!(err instanceof LKError && err.code === "DUPLICATE_ID")) throw err;
+      r = await this.client.getResource(params.id);
     }
+    Object.defineProperty(r, "_recovered", { value: true, enumerable: false });
+    return r;
   }
 
   async pushEntryCreate(entry) {
@@ -734,13 +805,25 @@ export class JournalSync {
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
     }, syncOpt());
-    this.E.state.known[r.id] = 1;
+    (this.E.state.known ??= {})[r.id] = 1;
     // link pages to the created documents (same order), then pull them back for block ids
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
-    for (let i = 0; i < first.length && i < docs.length; i++) {
-      await first[i].update({ [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name }, syncOpt());
+    // link every page to its document first, so a failure below can't leave documents unclaimed
+    const n = Math.min(first.length, docs.length);
+    const links = [];
+    for (let i = 0; i < n; i++) {
+      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true });
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
-      await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
+    }
+    if (links.length) await entry.updateEmbeddedDocuments("JournalEntryPage", links, syncOpt());
+    await this.E.saveState();
+    for (let i = 0; i < n; i++) {
+      if (r._recovered) {
+        // an earlier attempt created the resource with an older draft: upload the current text
+        await this.pushPage(first[i], { ctx: this.converterContext() });
+      } else {
+        await this.pullPage(first[i], { ctx: this.converterContext(), force: true, expectHtml: snapshots.get(first[i].id), pushed: true });
+      }
     }
     for (const p of pages.slice(5)) await this.pushPageCreate(p);
     this.E.log(`created LegendKeeper page "${entry.name}"`);
@@ -748,7 +831,7 @@ export class JournalSync {
 
   async pushPageCreate(page) {
     const entry = page.parent;
-    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude")) return;
+    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId");
     if (!rid) return this.pushEntryCreate(entry);
     const ctx = this.converterContext();
@@ -764,7 +847,8 @@ export class JournalSync {
       const d = await this.client.createDocument(rid, { name: page.name.slice(0, 500) || "Page", type: "page" }, `fk-${page.uuid.replace(/[^A-Za-z0-9._-]/g, "-")}`);
       docId = d.id;
     }
-    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null }, syncOpt());
+    // initialPending: the LK document exists but our first upload hasn't been confirmed yet
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
     (this.E.state.knownDocs ??= {})[docId] = 1;
     const html = page.text?.content ?? "";
     const blocks = await this.pageBlocks(page, ctx);
@@ -776,17 +860,22 @@ export class JournalSync {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     if (page.name !== flag(page, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
-      await this.client.updateDocument(rid, did, { name: page.name.slice(0, 500) || "Page" });
-      await page.update({ [`flags.${MODULE_ID}.name`]: page.name }, syncOpt());
+      const sent = page.name; // the baseline is the name actually sent; a rename meanwhile stays pending
+      await this.client.updateDocument(rid, did, { name: sent.slice(0, 500) || "Page" });
+      await page.update({ [`flags.${MODULE_ID}.name`]: sent }, syncOpt());
+      if (page.name !== sent) this.E.enqueue(`rename page "${page.name}"`, () => this.pushPageMeta(page));
     }
   }
 
   async pushPageDelete(pageData, entry) {
     const rid = flag(entry, "resourceId"), did = pageData?.flags?.[MODULE_ID]?.documentId;
-    if (did && this.E.state.knownDocs) delete this.E.state.knownDocs[did];
-    if (!rid || !did || get(S.foundryDeleteAction) !== "delete") return;
+    const forget = () => { if (did && this.E.state.knownDocs) delete this.E.state.knownDocs[did]; };
+    // excluded page or entry (or outside the synced folder): leave the LK copy alone
+    if (pageData?.flags?.[MODULE_ID]?.exclude || !this.inFoundryScope(entry)) { forget(); return; }
+    if (!rid || !did || get(S.foundryDeleteAction) !== "delete") { forget(); return; }
     try { await this.client.deleteDocument(rid, did); this.E.log(`deleted LK document "${pageData.name}"`); }
     catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
+    forget(); // only once LK confirmed (or the document was already gone)
   }
 
   /** Entry or folder renamed / moved in Foundry. */
@@ -800,17 +889,20 @@ export class JournalSync {
     if (!this.inFoundryScope(doc)) {
       // moved out of the synced folder: unlink (keeps the LK page)
       await doc.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
-      delete this.E.state.known[rid];
+      if (doc.documentName === "JournalEntry") await this.unlinkPages(doc);
+      delete this.E.state.known?.[rid];
       return;
     }
     const update = {};
+    let sentName = null;
     if (doc.name !== flag(doc, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
-      await this.client.updateResource(rid, { name: doc.name });
-      update[`flags.${MODULE_ID}.name`] = doc.name;
+      sentName = doc.name; // the baseline is the name actually sent; a rename meanwhile stays pending
+      await this.client.updateResource(rid, { name: sentName });
+      update[`flags.${MODULE_ID}.name`] = sentName;
       // keep a container folder and its content entry in step
       const twin = doc.documentName === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
         : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
-      if (twin && twin.name !== doc.name) await twin.update({ name: doc.name, [`flags.${MODULE_ID}.name`]: doc.name }, syncOpt());
+      if (twin && twin.name !== sentName) await twin.update({ name: sentName, [`flags.${MODULE_ID}.name`]: sentName }, syncOpt());
     }
     const parent = await this.parentResourceFor(doc);
     if (parent !== undefined && parent !== (flag(doc, "parentId") ?? null) && parent !== rid) {
@@ -818,11 +910,23 @@ export class JournalSync {
       update[`flags.${MODULE_ID}.parentId`] = parent;
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
+    if (sentName !== null && doc.name !== sentName) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));
   }
 
   async pushDelete(docData, kind) {
     const rid = docData?.flags?.[MODULE_ID]?.resourceId;
     if (!rid) return;
+    // excluded (itself or via a folder), or outside the synced folder: leave the LK page alone
+    const parent = docData.folder ? game.folders.get(docData.folder) : null;
+    const excludedByFolder = parent && [parent, ...(parent.ancestors ?? [])].some(f => flag(f, "exclude"));
+    const root = this.syncFolder();
+    // (a parent folder deleted in the same operation can't be checked any more: treat it as in scope)
+    const outside = root && (docData.folder ? (parent && parent.id !== root.id && !parent.ancestors.some(a => a.id === root.id)) : true);
+    if (docData.flags?.[MODULE_ID]?.exclude || excludedByFolder || outside) {
+      delete this.E.state.known?.[rid];
+      await this.E.saveState();
+      return;
+    }
     // the resource may still be represented by its twin (folder <-> content entry)
     const twin = kind === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
       : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
@@ -830,4 +934,36 @@ export class JournalSync {
     await this.deleteLkResource(rid, docData.name);
     await this.E.saveState();
   }
+}
+
+/**
+ * Ownership changes that make a document GM-only: no default access and no player grants. The
+ * player grants taken away are remembered (flags.foundrykeeper.revoked) so un-hiding can restore
+ * them. Returns null when the document is already GM-only.
+ */
+function gmOnlyUpdate(doc) {
+  const NONE = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
+  const own = doc.ownership ?? {};
+  const update = {};
+  const revoked = { ...(doc.flags?.[MODULE_ID]?.revoked ?? {}) };
+  // (a page's default may be INHERIT, which would pass the entry's access through)
+  if ((own.default ?? CONST.DOCUMENT_OWNERSHIP_LEVELS.INHERIT) !== NONE) update["ownership.default"] = NONE;
+  for (const [uid, level] of Object.entries(own)) {
+    if (uid === "default" || level <= NONE) continue;
+    const user = game.users.get(uid);
+    if (user?.isGM) continue;
+    revoked[uid] = level;
+    update[`ownership.${uid}`] = NONE;
+  }
+  if (!Object.keys(update).length) return null;
+  update[`flags.${MODULE_ID}.revoked`] = revoked;
+  return update;
+}
+
+/** Undo gmOnlyUpdate: the given default access, and the player grants it took away. */
+function restoreUpdate(doc, defaultLevel) {
+  const update = { "ownership.default": defaultLevel };
+  for (const [uid, level] of Object.entries(doc.flags?.[MODULE_ID]?.revoked ?? {})) update[`ownership.${uid}`] = level;
+  update[`flags.${MODULE_ID}.-=revoked`] = null;
+  return update;
 }
