@@ -309,16 +309,23 @@ export class MapSync {
     const byFeature = new Map(notes.filter(n => flag(n, "featureId")).map(n => [flag(n, "featureId"), n]));
     const toCreate = [], toUpdate = [], toDelete = [];
 
+    // pins we synced before whose note is gone: deleted in Foundry while no leader was online
+    // (an outbound change, so it applies whether or not pin imports are on)
+    const handled = new Set();
+    if (get(S.pushNotes) && !this.E.pullOnly) {
+      for (const f of pins) {
+        if (byFeature.has(f.id) || !this.known()[f.id]) continue;
+        try { await this.client.deleteFeature(resourceId, documentId, f.id); this.forget(f.id); this.E.log(`deleted pin "${f.name || f.inherited?.name || ""}" in LegendKeeper (note deleted in Foundry)`); }
+        catch (err) { if (err instanceof LKError && err.status === 404) this.forget(f.id); else throw err; }
+        handled.add(f.id);
+      }
+    }
+
     if (get(S.syncPins)) {
       for (const f of pins) {
+        if (handled.has(f.id)) continue;
         const note = byFeature.get(f.id);
         if (!note) {
-          // a pin we synced before whose note is gone: deleted in Foundry while no leader was online
-          if (this.known()[f.id] && get(S.pushNotes) && !this.E.pullOnly) {
-            try { await this.client.deleteFeature(resourceId, documentId, f.id); this.forget(f.id); this.E.log(`deleted pin "${f.name || f.inherited?.name || ""}" in LegendKeeper (note deleted in Foundry)`); }
-            catch (err) { if (err instanceof LKError && err.status === 404) this.forget(f.id); else throw err; }
-            continue;
-          }
           toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx)));
           continue;
         }

@@ -408,16 +408,19 @@ export class JournalSync {
     const d = c.docs.find(x => x.id === did);
     if (!d) return;
     const now = !!d.isHidden, was = flag(page, "docHidden");
-    if (now === !!was && was !== undefined) return;
     const L = CONST.DOCUMENT_OWNERSHIP_LEVELS;
-    const update = { [`flags.${MODULE_ID}.docHidden`]: now };
-    if (now && (page.ownership?.default ?? L.INHERIT) !== L.NONE) {
-      update["ownership.default"] = L.NONE;
-      this.E.log(`"${page.parent.name} / ${page.name}" was hidden in LegendKeeper; removed player access`);
-    } else if (!now && was === true) {
-      update["ownership.default"] = L.INHERIT;
+    let update = null;
+    if (now) {
+      // enforced on every check, so a grant given to a player later is taken away again
+      update = gmOnlyUpdate(page);
+      if (update) this.E.log(`"${page.parent.name} / ${page.name}" is hidden in LegendKeeper; removed player access`);
+      if (was !== true) (update ??= {})[`flags.${MODULE_ID}.docHidden`] = true;
+    } else if (was === true) {
+      update = { ...restoreUpdate(page, L.INHERIT), [`flags.${MODULE_ID}.docHidden`]: false };
+    } else if (was === undefined) {
+      update = { [`flags.${MODULE_ID}.docHidden`]: false };
     }
-    await page.update(update, syncOpt());
+    if (update) await page.update(update, syncOpt());
   }
 
   /**
@@ -427,16 +430,17 @@ export class JournalSync {
   async reconcileHidden(entry, r) {
     const was = flag(entry, "hidden");
     const now = !!r.isHidden;
-    if (was === now) return;
-    const update = { [`flags.${MODULE_ID}.hidden`]: now };
-    const NONE = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
-    if (now && (entry.ownership?.default ?? NONE) > NONE) {
-      update["ownership.default"] = NONE;
-      this.E.log(`"${entry.name}" was hidden in LegendKeeper; removed player access`);
-    } else if (!now && was === true) {
-      update["ownership.default"] = Number(get(S.playerOwnership) ?? 0);
+    let update = null;
+    if (now) {
+      update = gmOnlyUpdate(entry);
+      if (update) this.E.log(`"${entry.name}" is hidden in LegendKeeper; removed player access`);
+      if (was !== true) (update ??= {})[`flags.${MODULE_ID}.hidden`] = true;
+    } else if (was === true) {
+      update = { ...restoreUpdate(entry, Number(get(S.playerOwnership) ?? 0)), [`flags.${MODULE_ID}.hidden`]: false };
+    } else if (was === undefined) {
+      update = { [`flags.${MODULE_ID}.hidden`]: false };
     }
-    await entry.update(update, syncOpt());
+    if (update) await entry.update(update, syncOpt());
   }
 
   /**
@@ -925,4 +929,36 @@ export class JournalSync {
     await this.deleteLkResource(rid, docData.name);
     await this.E.saveState();
   }
+}
+
+/**
+ * Ownership changes that make a document GM-only: no default access and no player grants. The
+ * player grants taken away are remembered (flags.foundrykeeper.revoked) so un-hiding can restore
+ * them. Returns null when the document is already GM-only.
+ */
+function gmOnlyUpdate(doc) {
+  const NONE = CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE;
+  const own = doc.ownership ?? {};
+  const update = {};
+  const revoked = { ...(doc.flags?.[MODULE_ID]?.revoked ?? {}) };
+  // (a page's default may be INHERIT, which would pass the entry's access through)
+  if ((own.default ?? CONST.DOCUMENT_OWNERSHIP_LEVELS.INHERIT) !== NONE) update["ownership.default"] = NONE;
+  for (const [uid, level] of Object.entries(own)) {
+    if (uid === "default" || level <= NONE) continue;
+    const user = game.users.get(uid);
+    if (user?.isGM) continue;
+    revoked[uid] = level;
+    update[`ownership.${uid}`] = NONE;
+  }
+  if (!Object.keys(update).length) return null;
+  update[`flags.${MODULE_ID}.revoked`] = revoked;
+  return update;
+}
+
+/** Undo gmOnlyUpdate: the given default access, and the player grants it took away. */
+function restoreUpdate(doc, defaultLevel) {
+  const update = { "ownership.default": defaultLevel };
+  for (const [uid, level] of Object.entries(doc.flags?.[MODULE_ID]?.revoked ?? {})) update[`ownership.${uid}`] = level;
+  update[`flags.${MODULE_ID}.-=revoked`] = null;
+  return update;
 }

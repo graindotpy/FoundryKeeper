@@ -242,8 +242,11 @@ export class SyncEngine {
     // handled by the normal deletion rules, one by one.
     let reset = false;
     if (linkedTo && SyncEngine.countLinks() > 0) {
+      // the most recently changed links are the likeliest to still exist
       const sample = [...game.journal, ...game.scenes, ...game.folders]
-        .map(d => d.flags?.[MODULE_ID]?.resourceId).filter(Boolean).slice(0, 5);
+        .filter(d => d.flags?.[MODULE_ID]?.resourceId)
+        .sort((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0))
+        .slice(0, 10).map(d => d.flags[MODULE_ID].resourceId);
       reset = true;
       for (const rid of sample) {
         try { await this.client.getResource(rid); reset = false; break; }
