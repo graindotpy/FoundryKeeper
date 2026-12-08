@@ -265,7 +265,9 @@ export class JournalSync {
       for (let p = r.parentId; p && scope.inScope.has(p); p = scope.inScope.get(p).parentId) {
         const f = idx.folders.get(p); if (f) { parentFolder = f; break; }
       }
-      // the destination folder (or one above it) is excluded: don't import new descendants into it
+      // the destination folder (or one above it, including the sync root) is excluded: don't import
+      // new descendants into it
+      if (syncRoot && [syncRoot, ...syncRoot.ancestors].some(f => flag(f, "exclude"))) return;
       if (parentFolder && parentFolder.id !== syncRoot?.id && !this.inFoundryScope(parentFolder)) return;
       // previously known but now missing in Foundry: deleted in Foundry while offline -> handled in pushOfflineChanges
       const wasKnown = !!known[r.id];
