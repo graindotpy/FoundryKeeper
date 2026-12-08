@@ -4,6 +4,8 @@
  */
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
+import { registerCalendarSettings, calendarApi } from "./calendar-sync.js";
+import { registerCalendarMenu, openCalendarConfig } from "./calendar-ui.js";
 import { registerPinVisibility } from "./pin-visibility.js";
 import { registerTemplatePicker } from "./templates.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
@@ -21,7 +23,9 @@ const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeou
 function init() {
   engine = new SyncEngine();
   registerSettings(refreshSoon);
+  registerCalendarSettings();
   registerMenu();
+  registerCalendarMenu();
   registerDirectoryButton();
   registerDocumentControls();
   autoLinker = new AutoLinker(engine);
@@ -37,6 +41,15 @@ function init() {
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
+    /** In-game dates in LegendKeeper's calendar (see scripts/calendar-sync.js). */
+    calendar: Object.defineProperties(calendarApi, {
+      /** Link the world to an LK timeline { resourceId, documentId } (null unlinks). GM with an API key. */
+      link: { value: timeline => engine.calendar.link(timeline, engine.client ?? engine.makeClient()) },
+      /** Timelines in the linked LK project. */
+      listTimelines: { value: () => engine.calendar.listTimelines(engine.client ?? engine.makeClient()) },
+      /** Open the calendar settings window. */
+      configure: { value: () => openCalendarConfig() },
+    }),
     /** Open the sync status panel (queue, errors, conflicts). */
     openStatus() { return FoundryKeeperStatus.show(); },
     /** Open the LegendKeeper search window, optionally with a query already run. */

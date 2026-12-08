@@ -10,6 +10,7 @@ import { MODULE_ID, syncOpt, S, get, set, flag } from "./settings.js";
 import { LKClient, LKError } from "./lk-client.js";
 import { JournalSync } from "./journal-sync.js";
 import { MapSync } from "./map-sync.js";
+import { CalendarSync } from "./calendar-sync.js";
 
 const LK_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const LK_ASSET_HOST = /^https:\/\/assets\.legendkeeper\.com\//;
@@ -19,6 +20,7 @@ export class SyncEngine {
     this.client = null;
     this.journals = new JournalSync(this);
     this.maps = new MapSync(this);
+    this.calendar = new CalendarSync(this);
     this.state = { known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
     this.running = false;
     this.timer = null;
@@ -229,6 +231,7 @@ export class SyncEngine {
     if (get(S.syncJournals)) await this.journals.reconcile({ initial, contentBudget: initial ? 1e9 : 15 });
     if (get(S.syncScenes)) await this.maps.reconcileScenes();
     await this.maps.reconcilePins(initial ? 1e9 : 3);
+    try { await this.calendar.reconcile(); } catch (err) { this.warn("calendar sync failed", err); }
     this.cycles++;
     this.lastSync = Date.now();
     this.emit();
@@ -296,6 +299,8 @@ export class SyncEngine {
     // configured one, and none of a sample of existing links resolves in the configured project.
     // Anything else (no record, or links that still resolve) adopts the links; stale ones are then
     // handled by the normal deletion rules, one by one.
+    // the calendar link is checked on its own: a world may link a calendar and nothing else
+    if (linkedTo) await this.calendar.onProjectChange();
     let reset = false;
     if (linkedTo && SyncEngine.countLinks() > 0) {
       // the most recently changed links are the likeliest to still exist
@@ -410,6 +415,7 @@ export class SyncEngine {
   registerHooks() {
     const guard = (options) => this.running && !options?.[MODULE_ID];
     const J = this.journals, M = this.maps;
+    this.calendar.registerHooks();
 
     Hooks.on("createJournalEntry", (doc, options) => {
       if (!guard(options) || !get(S.syncJournals)) return;
