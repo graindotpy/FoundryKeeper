@@ -25,6 +25,11 @@ export class SyncEngine {
     this.chain = Promise.resolve();
     this.pending = 0;
     this.debounces = new Map();
+    /** Tasks waiting in (or running at the head of) the queue, for the status panel. */
+    this.queue = [];
+    /** Failed tasks, newest last; each keeps its function so it can be retried. */
+    this.errors = [];
+    this._taskId = 0;
     this.logLines = [];
     this.lastSync = null;
     this.lastError = null;
@@ -56,6 +61,10 @@ export class SyncEngine {
       lastSync: this.lastSync,
       lastError: this.lastError,
       pending: this.pending,
+      queue: this.queue.map(({ id, label, t, running }) => ({ id, label, t, running })),
+      waiting: [...this.debounces.keys()].map(k => this._debounceLabels?.get(k) ?? k),
+      errors: this.errors.map(({ id, t, label, msg, count }) => ({ id, t, label, msg, count })),
+      cycles: this.cycles,
       stats: this.client?.stats ?? null,
       log: this.logLines.slice(-50),
     };
@@ -122,6 +131,7 @@ export class SyncEngine {
     this.timer = null;
     for (const t of this.debounces.values()) clearTimeout(t);
     this.debounces.clear();
+    this._debounceLabels?.clear();
     this.log("sync stopped on this client");
   }
 
@@ -140,32 +150,78 @@ export class SyncEngine {
 
   enqueue(label, fn, { force = false } = {}) {
     this.pending++;
+    const task = { id: ++this._taskId, label, t: Date.now(), running: false };
+    this.queue.push(task);
     this.emit();
     const run = this.chain.then(async () => {
       try {
         if (!this.running && !force) return; // stopped meanwhile: skip, but still release `pending`
+        task.running = true;
+        this.emit();
         const out = await fn();
         await this.saveState(); // persist inventories (known pages/documents/pins) after every task
         return out;
       }
       catch (err) {
         this.lastError = { t: Date.now(), msg: `${label}: ${err.message ?? err}` };
+        this.recordError(label, fn, err, force);
         this.warn(`${label} failed`, err);
         if (err instanceof LKError && (err.status === 401 || err.status === 402 || err.code === "WRONG_PROJECT")) {
           ui.notifications?.error(`FoundryKeeper: LegendKeeper refused the API key (${err.code}). Sync paused.`);
           if (this.running) this.stop();
         }
-      } finally { this.pending--; this.emit(); }
+      } finally {
+        this.pending--;
+        this.queue.splice(this.queue.indexOf(task), 1);
+        this.emit();
+      }
     });
     this.chain = run.catch(() => {});
     return run;
   }
 
+  /** Keep a failed task for the status panel (the same failure repeating bumps a counter). */
+  recordError(label, fn, err, force) {
+    const msg = String(err?.message ?? err);
+    const same = this.errors.find(e => e.label === label && e.msg === msg);
+    if (same) { same.t = Date.now(); same.count++; same.fn = fn; return; }
+    this.errors.push({ id: ++this._taskId, t: Date.now(), label, msg, count: 1, fn, force });
+    if (this.errors.length > 50) this.errors.shift();
+  }
+
+  /**
+   * Run a failed task again. Resolves once it has run; it is listed again if it fails again.
+   * `force` runs it even while the sync is stopped (a GM asked for it from the status panel).
+   */
+  retryError(id, { force = false } = {}) {
+    const e = this.errors.find(x => x.id === id);
+    if (!e) return null;
+    this.dismissError(id);
+    return this.enqueue(e.label.endsWith(" (retry)") ? e.label : `${e.label} (retry)`, e.fn, { force: e.force || force });
+  }
+
+  dismissError(id) {
+    const i = this.errors.findIndex(x => x.id === id);
+    if (i >= 0) this.errors.splice(i, 1);
+    if (!this.errors.length) this.lastError = null;
+    this.emit();
+  }
+
+  clearErrors() { this.errors = []; this.lastError = null; this.emit(); }
+
   /** Coalesce bursts of edits (e.g. typing) into one push per key. */
   debounce(key, ms, label, fn) {
     if (!this.running) return;
     clearTimeout(this.debounces.get(key));
-    this.debounces.set(key, setTimeout(() => { this.debounces.delete(key); this.enqueue(label, fn); }, ms));
+    (this._debounceLabels ??= new Map()).set(key, label);
+    this.debounces.set(key, setTimeout(() => { this.debounces.delete(key); this._debounceLabels.delete(key); this.enqueue(label, fn); }, ms));
+    this.emit();
+  }
+
+  /** A drag in the journal sidebar re-sorts several documents at once: one order pass for the lot. */
+  orderChanged() {
+    if (!get(S.syncJournals) || !get(S.syncOrder)) return;
+    this.debounce("order", 2000, "page order", () => this.journals.syncOrder());
   }
 
   async cycle({ initial = false } = {}) {
@@ -268,7 +324,7 @@ export class SyncEngine {
 
 
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
-    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked"];
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked", "lkRank", "fSort"];
 
   static countLinks() {
     const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
@@ -364,6 +420,7 @@ export class SyncEngine {
       if ("name" in changes || "folder" in changes || foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`)) {
         this.enqueue(`update "${doc.name}"`, () => J.pushMeta(doc));
       }
+      if ("sort" in changes || "folder" in changes) this.orderChanged();
     });
     Hooks.on("deleteJournalEntry", (doc, options) => {
       if (!guard(options) || !get(S.syncJournals)) return;
@@ -371,14 +428,16 @@ export class SyncEngine {
       this.enqueue(`delete "${doc.name}"`, () => J.pushDelete(data, "JournalEntry"));
     });
     Hooks.on("createJournalEntryPage", (page, options) => {
-      if (!guard(options) || !get(S.syncJournals) || page.type !== "text") return;
+      if (!guard(options) || !get(S.syncJournals) || !J.syncable(page)) return;
       if (!flag(page.parent, "resourceId") || !J.inFoundryScope(page.parent)) return; // the entry create carries its pages
       this.debounce(`page:${page.uuid}`, 1500, `create page "${page.name}"`, () => J.pushPageCreate(page));
     });
     Hooks.on("updateJournalEntryPage", (page, changes, options) => {
-      if (!guard(options) || !get(S.syncJournals) || page.type !== "text" || flag(page, "exclude")) return;
+      if (!guard(options) || !get(S.syncJournals) || !J.syncable(page) || flag(page, "exclude")) return;
       if (!J.inFoundryScope(page.parent)) return;
-      if (foundry.utils.hasProperty(changes, "text.content")) {
+      const media = page.type !== "text";
+      if (media ? ("src" in changes || "name" in changes || foundry.utils.hasProperty(changes, "image.caption"))
+        : foundry.utils.hasProperty(changes, "text.content")) {
         this.debounce(`page:${page.uuid}`, 2500, `push "${page.parent.name} / ${page.name}"`, () => J.pushPage(page));
       }
       if ("name" in changes) this.enqueue(`rename page "${page.name}"`, () => J.pushPageMeta(page));
@@ -395,6 +454,7 @@ export class SyncEngine {
     Hooks.on("updateFolder", (folder, changes, options) => {
       if (!guard(options) || folder.type !== "JournalEntry" || !get(S.syncJournals)) return;
       if ("name" in changes || "folder" in changes) this.enqueue(`update folder "${folder.name}"`, () => J.pushMeta(folder));
+      if ("sort" in changes || "folder" in changes) this.orderChanged();
     });
     Hooks.on("deleteFolder", (folder, options) => {
       if (!guard(options) || folder.type !== "JournalEntry" || !get(S.syncJournals)) return;

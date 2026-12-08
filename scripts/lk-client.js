@@ -153,6 +153,23 @@ export class LKClient {
   }
   updateResource(id, params) { return this.patch(this.p(`/resources/${id}`), params); }
   moveResource(id, parentId) { return this.post(this.p(`/resources/${id}/move`), { parentId: parentId ?? null }); }
+  /** Every template in the project (resources under LK's `templates` root, at any depth). */
+  async listTemplates() {
+    const out = [];
+    let cursor;
+    do {
+      const r = await this.get(this.p("/templates"), { query: { limit: 100, cursor } });
+      out.push(...r.data);
+      cursor = r.hasMore ? r.nextCursor : null;
+    } while (cursor);
+    return out;
+  }
+  /** Create a resource as a copy of a template (its fields, properties and documents). */
+  createResourceFromTemplate(params, idempotencyKey) {
+    return this.post(this.p("/resources/from-template"), params, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
+  }
+  /** Reorder among siblings: `{ after }` or `{ before }` a sibling id (the parent stays). */
+  reorderResource(id, anchor) { return this.post(this.p(`/resources/${id}/move`), anchor); }
   deleteResource(id, cascade = false) { return this.del(this.p(`/resources/${id}`), { query: cascade ? { cascade: "true" } : undefined }); }
 
   // ---- documents

@@ -4,8 +4,12 @@
  */
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
+import { registerPinVisibility } from "./pin-visibility.js";
+import { registerTemplatePicker } from "./templates.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
 import { AutoLinker } from "./autolink-foundry.js";
+import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
+import { registerActorLinks } from "./actor-link.js";
 import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
 
 const SOCKET = `module.${MODULE_ID}`;
@@ -23,12 +27,18 @@ function init() {
   autoLinker = new AutoLinker(engine);
   autoLinker.registerSettings();
   autoLinker.registerControls();
+  registerPinVisibility();
+  registerTemplatePicker();
+  registerStatusPanel();
+  registerActorLinks();
   registerSearchButton();
   // keybindings can only be registered during init
   if (!game.ready) registerSearchKeybinding();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
+    /** Open the sync status panel (queue, errors, conflicts). */
+    openStatus() { return FoundryKeeperStatus.show(); },
     /** Open the LegendKeeper search window, optionally with a query already run. */
     search(query) { return LegendKeeperSearch.open(query); },
     /** Run a full sync now (on whichever GM client is the sync leader). */
