@@ -335,8 +335,10 @@ export class MapSync {
 
     if (get(S.pushNotes) && !this.E.pullOnly) {
       for (const note of notes) {
-        if (flag(note, "featureId") || flag(note, "exclude")) continue;
-        await this.pushNoteCreate(note, scene);
+        if (flag(note, "exclude")) continue;
+        if (!flag(note, "featureId")) { await this.pushNoteCreate(note, scene); continue; }
+        // pin imports off: still send moves/retargets made to linked notes (e.g. while offline)
+        if (!get(S.syncPins)) await this.pushNoteUpdate(note);
       }
     }
     if (toCreate.length) {

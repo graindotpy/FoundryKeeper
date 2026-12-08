@@ -240,9 +240,9 @@ export function htmlToBlocks(html, ctx = {}) {
   const Parser = ctx.DOMParser ?? globalThis.DOMParser;
   const doc = new Parser().parseFromString(`<!DOCTYPE html><html><body>${html ?? ""}</body></html>`, "text/html");
   const cache = ctx.cache instanceof Map ? ctx.cache : new Map(Object.entries(ctx.cache ?? {}));
-  const c = { ...ctx, cache, used: new Set() };
+  const c = { ...ctx, cache, used: new Set(), lateSecrets: [] };
   const blocks = parseBlockChildren(doc.body, c);
-  return blocks;
+  return [...blocks, ...c.lateSecrets];
 }
 
 /** Index every block in a tree by id. */
@@ -520,6 +520,13 @@ function inlineRuns(el, marks, c, top = false) {
   }
   if (el.nodeType !== 1) return [];
   const tag = el.tagName;
+  // a secret reached from inline content (e.g. inside a task item) is never turned into text:
+  // it is lifted out as a secret block (see withHoisted)
+  if (tag === "SECTION" && el.classList?.contains("secret")) {
+    const [secret] = parseBlockEl(el, c);
+    if (secret) (c.hoisted ?? c.lateSecrets).push(secret);
+    return [];
+  }
   const m = { ...marks };
   if (!top) {
     switch (tag) {

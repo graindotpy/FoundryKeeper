@@ -122,6 +122,13 @@ test("secrets inside tables and list items stay secret (lifted out, never flatte
   assert.equal(b[1].children[0].content[0].text, "GM table note");
 });
 
+test("secrets inside task items stay secret", () => {
+  const b = htmlToBlocks(`<ul><li>\u2610 Riddle <section class="secret"><p>GM-only answer</p></section></li><li>\u2611 Done</li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["taskList", "secret"]);
+  assert.ok(!JSON.stringify(b[0]).includes("GM-only answer"));
+  assert.equal(b[1].children[0].content[0].text, "GM-only answer");
+});
+
 test("normaliseRuns merges and strips like LK", () => {
   assert.deepEqual(normaliseRuns([{ text: " a" }, { text: "b" }, { text: "", bold: true }, { text: "c ", code: true, bold: true }]),
     [{ text: "ab" }, { text: "c", code: true }]);
