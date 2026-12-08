@@ -338,6 +338,40 @@ try {
     assert.ok(copy && /Foundry edit\./.test(copy.html), "Foundry version kept");
   });
 
+  await step("status-panel: lists the conflict and \"keep this one\" sends the kept version to LK", async () => {
+    await ev(() => game.foundrykeeper.openStatus());
+    await page.waitForSelector("#foundrykeeper-status .fk-conflict", { timeout: 15000 });
+    const listed = await page.locator("#foundrykeeper-status .fk-conflict").filter({ hasText: "FK E2E Gilded Goose" }).count();
+    assert.ok(listed >= 1, "conflict listed");
+    await page.locator("#foundrykeeper-status .fk-conflict").filter({ hasText: "FK E2E Gilded Goose" }).first().locator("[data-action=toggleConflict]").click();
+    await page.waitForSelector('#foundrykeeper-status .fk-text[data-side="copy"]', { timeout: 15000 });
+    assert.match(await page.locator('#foundrykeeper-status .fk-text[data-side="copy"]').innerText(), /Foundry edit\./);
+    assert.ok(await page.locator("#foundrykeeper-status .fk-text .fk-diff").count() >= 1, "differences highlighted");
+    await page.locator("#foundrykeeper-status [data-action=keepCopy]").click();
+    await page.locator(".application.dialog button[data-action=yes]").click();
+    await page.waitForFunction(() => !game.journal.getName("FK E2E Gilded Goose").pages.some(p => /Foundry copy/.test(p.name)), null, { timeout: 15000 });
+    await idle();
+    const e = await entryByName("FK E2E Gilded Goose");
+    assert.match(e.pages[0].html, /Foundry edit\./);
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Foundry edit\./, "kept version pushed to LK");
+    // a failed task is listed, can be retried, and dismissed
+    await ev(() => { let n = 0; game.foundrykeeper.engine.enqueue("FK E2E failing task", async () => { if (n++ < 1) throw new Error("boom"); }); });
+    await idle();
+    const errRow = label => page.locator("#foundrykeeper-status .fk-list > li").filter({ hasText: label });
+    const errCount = () => ev(() => game.foundrykeeper.engine.errors.filter(e => e.label.startsWith("FK E2E failing")).length);
+    await errRow("FK E2E failing task").locator("[data-action=retry]").waitFor({ timeout: 15000 });
+    await errRow("FK E2E failing task").locator("[data-action=retry]").click();
+    await idle();
+    assert.equal(await errCount(), 0, "retry succeeded and cleared the error");
+    await ev(() => game.foundrykeeper.engine.enqueue("FK E2E failing task 2", async () => { throw new Error("boom"); }));
+    await idle();
+    await errRow("FK E2E failing task 2").locator("[data-action=dismiss]").waitFor({ timeout: 15000 });
+    await errRow("FK E2E failing task 2").locator("[data-action=dismiss]").click();
+    assert.equal(await errCount(), 0, "dismissed");
+    await ev(() => foundry.applications.instances.get("foundrykeeper-status")?.close());
+  });
+
   await step("offline: changes made while no sync leader was online are pushed on start", async () => {
     await ev(() => game.foundrykeeper.engine.stop());
     await ev(async () => {
