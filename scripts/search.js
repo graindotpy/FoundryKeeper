@@ -10,6 +10,7 @@ import { shapeResults, safeIconClass, safeColor } from "./search-core.js";
 
 const { ApplicationV2 } = foundry.applications.api;
 const DEBOUNCE_MS = 250;
+const normQuery = q => String(q ?? "").trim().slice(0, 500);
 
 /** Can this browser search? It needs the (per-browser) API key and a chosen project. */
 export function canSearch() {
@@ -59,6 +60,9 @@ export class LegendKeeperSearch extends ApplicationV2 {
     this.status = "";
     this._seq = 0;
     this._timer = null;
+    /** The (normalised) query the shown results answer, and the search in flight. */
+    this._resultsFor = "";
+    this._inflight = null;
   }
 
   client() {
@@ -117,24 +121,32 @@ export class LegendKeeperSearch extends ApplicationV2 {
   }
 
   /** Run a search and redraw the results. Answers that arrive after a newer search are dropped. */
-  async search(q) {
+  search(q) {
     clearTimeout(this._timer);
     this._timer = null;
-    const query = String(q ?? "").trim().slice(0, 500);
-    const seq = ++this._seq;
-    if (!query) { this.results = []; this.status = ""; this._drawResults(); return this.results; }
+    const query = normQuery(q);
+    const promise = this._search(query, ++this._seq);
+    this._inflight = { query, promise };
+    promise.finally(() => { if (this._inflight?.promise === promise) this._inflight = null; });
+    return promise;
+  }
+
+  async _search(query, seq) {
+    if (!query) { this.results = []; this._resultsFor = ""; this.status = ""; this._drawResults(); return this.results; }
     this.status = "Searching…";
     this._drawStatus();
     try {
       const res = await this.client().get(this.client().p("/search"), { query: { q: query, limit: 30 }, retries: 1 });
       if (seq !== this._seq) return null;
       this.results = shapeResults(res?.data, findLinked);
+      this._resultsFor = query;
       this.selected = 0;
       this.status = this.results.length ? "" : `Nothing in LegendKeeper matches “${query}”.`;
     } catch (err) {
       if (seq !== this._seq) return null;
       console.warn("FoundryKeeper | search failed", err);
       this.results = [];
+      this._resultsFor = query;
       this.status = `Search failed: ${err.status === 401 || err.status === 403 ? "LegendKeeper refused the API key." : err.message}`;
     }
     this._drawResults();
@@ -175,20 +187,22 @@ export class LegendKeeperSearch extends ApplicationV2 {
       ev.preventDefault();
       this.selected = (this.selected + (ev.key === "ArrowDown" ? 1 : -1) + n) % n;
       this._drawResults();
-      this.element.querySelector(".fk-search-results .fk-selected")?.scrollIntoView({ block: "nearest" });
+      this.element?.querySelector(".fk-search-results .fk-selected")?.scrollIntoView({ block: "nearest" });
     } else if (ev.key === "Enter") {
       ev.preventDefault();
-      // Enter straight after typing: search first if the debounce hasn't fired yet
-      if (this._timer && this.query.trim()) {
-        const shift = ev.shiftKey;
-        this.search(this.query).then(results => {
-          // only open if this search is still the latest one (the user may have kept typing)
-          if (results?.length && results === this.results) this.openResult(results[0], { lk: shift });
+      const shift = ev.shiftKey;
+      const want = normQuery(this.query);
+      if (want && this._resultsFor !== want) {
+        // the shown results are for an older query: wait for (or start) the search for this one,
+        // then open its top hit, unless the user has typed something else meanwhile
+        const p = this._inflight?.query === want ? this._inflight.promise : this.search(this.query);
+        p.then(results => {
+          if (results?.length && this._resultsFor === want && normQuery(this.query) === want) this.openResult(results[0], { lk: shift });
         });
         return;
       }
       const r = this.results[this.selected];
-      if (r) this.openResult(r, { lk: ev.shiftKey });
+      if (r) this.openResult(r, { lk: shift });
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       ev.stopPropagation();
