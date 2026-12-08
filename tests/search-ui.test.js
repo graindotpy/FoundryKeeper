@@ -68,3 +68,13 @@ test("a pending Enter is dropped if the user keeps typing", async () => {
   assert.deepEqual(opened, []);
   assert.equal(app.results[0].name, "second 1");
 });
+
+test("Enter on a cleared input opens nothing", async () => {
+  const { app, opened } = makeApp();
+  app._schedule("goose");
+  await tick(300);
+  app._schedule("  ");
+  key(app, "Enter");
+  await tick(20);
+  assert.deepEqual(opened, []);
+});

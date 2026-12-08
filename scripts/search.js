@@ -192,7 +192,8 @@ export class LegendKeeperSearch extends ApplicationV2 {
       ev.preventDefault();
       const shift = ev.shiftKey;
       const want = normQuery(this.query);
-      if (want && this._resultsFor !== want) {
+      if (!want) return;
+      if (this._resultsFor !== want) {
         // the shown results are for an older query: wait for (or start) the search for this one,
         // then open its top hit, unless the user has typed something else meanwhile
         const p = this._inflight?.query === want ? this._inflight.promise : this.search(this.query);
