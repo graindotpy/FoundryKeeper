@@ -120,7 +120,10 @@ const stop = name => kill(join(instDir(name), "server.pid"), name);
 function down() {
   const dir = join(HOME, "instances"); let busy = 0;
   for (const n of existsSync(dir) ? readdirSync(dir) : []) {
-    if (existsSync(join(dir, n, "test.lock"))) { busy++; console.log(`${n} in use, left running`); } else stop(n);
+    const lockFile = join(dir, n, "test.lock");
+    const holder = existsSync(lockFile) ? Number(/pid (\d+)/.exec(readFileSync(lockFile, "utf8"))?.[1]) : 0;
+    if (holder && !alive(holder)) rmSync(lockFile, { force: true }); // left by a run that was killed
+    if (existsSync(lockFile)) { busy++; console.log(`${n} in use, left running`); } else stop(n);
   }
   if (!busy) kill(join(HOME, "relay.pid"), "relay");
 }
