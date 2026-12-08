@@ -115,7 +115,8 @@ function runToHtml(r, ctx) {
     if (uuid) html = `@UUID[${uuid}]{${label.replace(/[{}\]]/g, "")}}`;
     else {
       const href = ctx.lkUrl?.(m.resourceId, m.documentId) ?? "#";
-      html = `<a class="fk-lk-mention" href="${escapeHtml(href)}"${attr("data-lk-resource", m.resourceId)}${attr("data-lk-document", m.documentId)}>${escapeHtml(label)}</a>`;
+      // data-lk-default marks a label that is just the target's name (no custom text in LK)
+      html = `<a class="fk-lk-mention" href="${escapeHtml(href)}"${attr("data-lk-resource", m.resourceId)}${attr("data-lk-document", m.documentId)}${m.text ? "" : attr("data-lk-default", label)}>${escapeHtml(label)}</a>`;
     }
     const st = styleOf(r);
     return st ? `<span style="${st}">${html}</span>` : html;
@@ -240,9 +241,9 @@ export function htmlToBlocks(html, ctx = {}) {
   const Parser = ctx.DOMParser ?? globalThis.DOMParser;
   const doc = new Parser().parseFromString(`<!DOCTYPE html><html><body>${html ?? ""}</body></html>`, "text/html");
   const cache = ctx.cache instanceof Map ? ctx.cache : new Map(Object.entries(ctx.cache ?? {}));
-  const c = { ...ctx, cache, used: new Set() };
+  const c = { ...ctx, cache, used: new Set(), lateSecrets: [] };
   const blocks = parseBlockChildren(doc.body, c);
-  return blocks;
+  return [...blocks, ...c.lateSecrets];
 }
 
 /** Index every block in a tree by id. */
@@ -279,6 +280,12 @@ function parseBlockChildren(el, c) {
   return out;
 }
 
+/**
+ * Properties the HTML form expresses itself: when the HTML no longer carries one (e.g. alignment
+ * reset to left, a cell un-merged), it was removed on purpose and must not come back from the cache.
+ */
+const HTML_KEYS = new Set(["align", "level", "start", "header", "colspan", "rowspan", "language", "alt", "title", "url", "tone", "checked", "text"]);
+
 function withId(el, b, c) {
   const id = el.getAttribute?.("data-lk-id");
   if (id && !c.used.has(id)) {
@@ -288,7 +295,7 @@ function withId(el, b, c) {
     if (old && old.kind === b.kind) {
       // keep properties HTML can't express (background, layout, width, tone colour, ...)
       for (const [k, v] of Object.entries(old)) {
-        if (k === "content" || k === "children" || k === "version" || k in b) continue;
+        if (k === "content" || k === "children" || k === "version" || k in b || HTML_KEYS.has(k)) continue;
         b[k] = v;
       }
     }
@@ -336,8 +343,8 @@ function parseBlockEl(el, c) {
       return [withId(el, b, c)];
     }
     case "HR": return [withId(el, { kind: "rule" }, c)];
-    case "UL": case "OL": return [parseList(el, c)];
-    case "TABLE": case "TBODY": case "THEAD": return [parseTable(el, c)];
+    case "UL": case "OL": return withHoisted(c, () => parseList(el, c));
+    case "TABLE": case "TBODY": case "THEAD": return withHoisted(c, () => parseTable(el, c));
     case "DETAILS": {
       const sum = Array.from(el.children).find(x => x.tagName === "SUMMARY");
       const title = (sum?.textContent ?? "").trim();
@@ -405,8 +412,17 @@ function parseList(el, c) {
     (items.length > 0 && items.every(li => /^\s*[☐☑☒]/.test(li.textContent ?? "")));
   if (isTask && el.tagName === "UL") {
     const children = items.map(li => {
-      const p = Array.from(li.children).find(x => x.tagName === "P") ?? li;
-      let runs = normaliseRuns(inlineRuns(p, {}, c, true));
+      // LK task items hold one line of runs: later paragraphs join it as new lines; anything else
+      // (nested lists, secrets, tables...) is lifted out after the task list rather than dropped
+      const blocks = parseBlockChildren(li, c);
+      let runs = [];
+      blocks.forEach((b, i) => {
+        if (b.kind === "paragraph" || b.kind === "heading") {
+          if (runs.length) runs.push({ break: true });
+          runs.push(...(b.content ?? []));
+        } else (c.hoisted ?? c.lateSecrets).push(b);
+      });
+      runs = normaliseRuns(runs);
       let checked = false;
       if (runs.length && "text" in runs[0]) {
         const m = /^\s*([☐☑☒])\s?/.exec(runs[0].text);
@@ -420,7 +436,7 @@ function parseList(el, c) {
     const kids = parseBlockChildren(li, c);
     if (!kids.length || kids[0].kind !== "paragraph") kids.unshift({ kind: "paragraph", content: [] });
     // a list item holds a paragraph followed by nested lists only; flatten anything else into paragraphs
-    const fixed = [kids[0], ...kids.slice(1).flatMap(k => (k.kind === "bulletList" || k.kind === "orderedList") ? [k] : flattenToParagraphs(k))];
+    const fixed = [kids[0], ...kids.slice(1).flatMap(k => (k.kind === "bulletList" || k.kind === "orderedList") ? [k] : flattenToParagraphs(k, c))];
     return withId(li, { kind: "listItem", children: fixed }, c);
   });
   const b = { kind: el.tagName === "OL" ? "orderedList" : "bulletList", children };
@@ -428,11 +444,25 @@ function parseList(el, c) {
   return withId(el, b, c);
 }
 
-function flattenToParagraphs(b) {
+/**
+ * Lists and tables can't hold every block kind in LK. Secrets found where they can't stay are
+ * lifted out and placed right after the list/table, never flattened into visible text.
+ */
+function withHoisted(c, parse) {
+  const saved = c.hoisted;
+  c.hoisted = [];
+  try { const b = parse(); return [b, ...c.hoisted]; }
+  finally { c.hoisted = saved; }
+}
+
+function flattenToParagraphs(b, c) {
+  if (b.kind === "secret") { (c?.hoisted ?? []).push(b); return []; }
   if (b.kind === "paragraph") return [b];
   if (b.kind === "heading") return [{ kind: "paragraph", content: (b.content ?? []).map(r => ("text" in r ? { ...r, bold: true } : r)) }];
-  if (Array.isArray(b.children)) return b.children.flatMap(flattenToParagraphs);
+  if (Array.isArray(b.children)) return b.children.flatMap(k => flattenToParagraphs(k, c));
   if (Array.isArray(b.content)) return [{ kind: "paragraph", content: b.content }];
+  // images, code, rules and other leaf blocks can't sit here: lift them out rather than drop them
+  (c?.hoisted ?? c?.lateSecrets ?? []).push(b);
   return [];
 }
 
@@ -448,7 +478,7 @@ function parseTable(el, c) {
   const children = rows.map(tr => withId(tr, {
     kind: "tableRow",
     children: Array.from(tr.children).filter(x => x.tagName === "TD" || x.tagName === "TH").map(td => {
-      const kids = parseBlockChildren(td, c).flatMap(k => (k.kind === "paragraph" || k.kind === "heading" || k.kind === "bulletList" || k.kind === "orderedList" || k.kind === "image") ? [k] : flattenToParagraphs(k));
+      const kids = parseBlockChildren(td, c).flatMap(k => (k.kind === "paragraph" || k.kind === "heading" || k.kind === "bulletList" || k.kind === "orderedList" || k.kind === "image") ? [k] : flattenToParagraphs(k, c));
       const b = { kind: "tableCell", children: kids.length ? kids : [{ kind: "paragraph", content: [] }] };
       if (td.tagName === "TH") b.header = true;
       const cs = Number(td.getAttribute("colspan")); if (cs > 1) b.colspan = cs;
@@ -480,7 +510,9 @@ function textToRuns(text, marks, c) {
       if (marks.highlight) run.highlight = marks.highlight;
       runs.push(run);
     } else {
-      runs.push({ ...marks, text: label || m[0] });
+      // keep links we can't express in LK (actors, items, unsynced entries) as the enricher text,
+      // so a round trip never turns them into plain labels
+      runs.push({ ...marks, text: m[0] });
     }
     last = m.index + m[0].length;
   }
@@ -506,6 +538,13 @@ function inlineRuns(el, marks, c, top = false) {
   }
   if (el.nodeType !== 1) return [];
   const tag = el.tagName;
+  // a secret reached from inline content (e.g. inside a task item) is never turned into text:
+  // it is lifted out as a secret block (see withHoisted)
+  if (tag === "SECTION" && el.classList?.contains("secret")) {
+    const [secret] = parseBlockEl(el, c);
+    if (secret) (c.hoisted ?? c.lateSecrets).push(secret);
+    return [];
+  }
   const m = { ...marks };
   if (!top) {
     switch (tag) {
@@ -528,6 +567,9 @@ function inlineRuns(el, marks, c, top = false) {
         if (rid) {
           const mention = { resourceId: rid };
           const did = el.getAttribute("data-lk-document"); if (did) mention.documentId = did;
+          // keep a custom label (or one edited in Foundry); a label that is just the name stays implicit
+          const label = (el.textContent ?? "").trim();
+          if (label && label !== el.getAttribute("data-lk-default")) mention.text = label;
           const run = { mention };
           if (m.color) run.color = m.color;
           if (m.highlight) run.highlight = m.highlight;
