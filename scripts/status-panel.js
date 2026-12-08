@@ -14,6 +14,11 @@ const SOCKET = `module.${MODULE_ID}`;
 const COPY_NAME = /^(.*) \((Foundry|LegendKeeper) copy (.+)\)$/;
 
 const engine = () => game.foundrykeeper.engine;
+/**
+ * Whether the queue and errors to show are this browser's own: it is the elected sync leader
+ * (running or not, e.g. paused after a key error), or no leader is online.
+ */
+const isLocal = () => { const l = engine().constructor.leader(); return !l || l.id === game.user.id; };
 
 /**
  * Conflict copies in the world: `{ entry, copy, target, source, at }`, newest first. `source` is
@@ -111,7 +116,7 @@ export class FoundryKeeperStatus extends ApplicationV2 {
     if (!this._poll) {
       const ask = () => {
         const leader = engine().constructor.leader();
-        if (!engine().running && leader) game.socket.emit(SOCKET, { type: "statusRequest", userId: game.user.id }, { recipients: [leader.id] });
+        if (!isLocal()) game.socket.emit(SOCKET, { type: "statusRequest", userId: game.user.id }, { recipients: [leader.id] });
       };
       ask();
       this._poll = setInterval(ask, 3000);
@@ -129,7 +134,7 @@ export class FoundryKeeperStatus extends ApplicationV2 {
   /** The leader's status: this browser's own when it runs the sync, else the last one received. */
   syncStatus() {
     const local = engine().status();
-    if (local.isLeader || !local.leader) return { ...local, remote: false };
+    if (isLocal()) return { ...local, remote: false };
     const r = this.remote && Date.now() - this.remote.at < 15000 ? this.remote : null;
     return { ...local, ...(r ?? { queue: [], waiting: [], errors: [], log: [], lastSync: null, lastError: null, pending: 0, stats: null }), isLeader: false, leader: local.leader, remote: true, stale: !r };
   }
@@ -151,6 +156,7 @@ export class FoundryKeeperStatus extends ApplicationV2 {
     const leaderNote = !s.configured && !s.leader ? "FoundryKeeper isn't connected to a LegendKeeper project yet."
       : !s.leader ? "No GM with a LegendKeeper API key is online, so nothing is syncing."
       : s.isLeader ? "This browser runs the sync."
+      : !s.remote ? "This browser should run the sync, but it is paused (see errors, or check the settings)."
       : `${escapeHtml(s.leader)}'s browser runs the sync${s.stale ? " (waiting for its status…)" : ""}.`;
     const stats = s.stats ? ` · ${s.stats.requests} LegendKeeper requests this session (${s.stats.writes} writes${s.stats.retries ? `, ${s.stats.retries} retries` : ""})` : "";
 
@@ -193,7 +199,7 @@ export class FoundryKeeperStatus extends ApplicationV2 {
     const errors = s.errors.slice().reverse().map(e => `<li>
         <div class="fk-row"><span><i class="fa-solid fa-triangle-exclamation"></i> <strong>${escapeHtml(e.label)}</strong>${e.count > 1 ? ` <span class="fk-meta">×${e.count}</span>` : ""}</span>
           <span class="fk-meta">${ago(e.t)}</span>
-          <span class="fk-buttons">${s.leader ? `<button type="button" data-action="retry" data-id="${e.id}"><i class="fa-solid fa-rotate-right"></i> Retry</button>` : ""}
+          <span class="fk-buttons">${!s.remote || !s.stale ? `<button type="button" data-action="retry" data-id="${e.id}"><i class="fa-solid fa-rotate-right"></i> Retry</button>` : ""}
           <button type="button" data-action="dismiss" data-id="${e.id}"><i class="fa-solid fa-xmark"></i> Dismiss</button></span></div>
         <div class="fk-errmsg">${escapeHtml(e.msg)}</div></li>`).join("");
 
@@ -293,12 +299,12 @@ export class FoundryKeeperStatus extends ApplicationV2 {
 
   static #onErrorAction(event, target) {
     const action = target.dataset.action, id = Number(target.dataset.id) || null;
-    if (engine().running) runErrorAction(action, id);
+    if (isLocal()) runErrorAction(action, id, { force: true });
     else {
       const leader = engine().constructor.leader();
       if (leader) game.socket.emit(SOCKET, { type: "statusAction", action, id, userId: game.user.id }, { recipients: [leader.id] });
     }
-    if (!engine().running && this.remote) {
+    if (!isLocal() && this.remote) {
       // show the change straight away; the leader's next status confirms it
       this.remote.errors = action === "clearErrors" ? [] : this.remote.errors.filter(e => e.id !== id);
       this.render();
@@ -306,9 +312,9 @@ export class FoundryKeeperStatus extends ApplicationV2 {
   }
 }
 
-function runErrorAction(action, id) {
+function runErrorAction(action, id, { force = false } = {}) {
   const E = engine();
-  if (action === "retry") E.retryError(id);
+  if (action === "retry") E.retryError(id, { force });
   else if (action === "dismiss") E.dismissError(id);
   else if (action === "clearErrors") E.clearErrors();
 }
@@ -318,13 +324,14 @@ export function registerStatusPanel() {
   const onReady = () => {
     engine().onStatus(() => updateButtons());
     game.socket.on(SOCKET, msg => {
-      if (msg?.type === "statusRequest" && engine().running && game.users.get(msg.userId)?.isGM) {
+      const leading = engine().constructor.leader()?.id === game.user.id;
+      if (msg?.type === "statusRequest" && leading && game.users.get(msg.userId)?.isGM) {
         // reply only to the GM who asked: log lines name pages players may not see
         game.socket.emit(SOCKET, { type: "status", status: engine().status() }, { recipients: [msg.userId] });
-      } else if (msg?.type === "status" && game.user.isGM && !engine().running) {
+      } else if (msg?.type === "status" && game.user.isGM && !leading) {
         FoundryKeeperStatus.receiveRemote(msg.status);
-      } else if (msg?.type === "statusAction" && engine().running && game.users.get(msg.userId)?.isGM) {
-        runErrorAction(msg.action, msg.id);
+      } else if (msg?.type === "statusAction" && leading && game.users.get(msg.userId)?.isGM) {
+        runErrorAction(msg.action, msg.id, { force: true });
       }
     });
   };

@@ -187,12 +187,15 @@ export class SyncEngine {
     if (this.errors.length > 50) this.errors.shift();
   }
 
-  /** Run a failed task again. Resolves once it has run; it is listed again if it fails again. */
-  retryError(id) {
+  /**
+   * Run a failed task again. Resolves once it has run; it is listed again if it fails again.
+   * `force` runs it even while the sync is stopped (a GM asked for it from the status panel).
+   */
+  retryError(id, { force = false } = {}) {
     const e = this.errors.find(x => x.id === id);
     if (!e) return null;
     this.dismissError(id);
-    return this.enqueue(e.label.endsWith(" (retry)") ? e.label : `${e.label} (retry)`, e.fn, { force: e.force });
+    return this.enqueue(e.label.endsWith(" (retry)") ? e.label : `${e.label} (retry)`, e.fn, { force: e.force || force });
   }
 
   dismissError(id) {
