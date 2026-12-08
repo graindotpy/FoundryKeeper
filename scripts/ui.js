@@ -74,7 +74,7 @@ export class FoundryKeeperConfig extends ApplicationV2 {
     const html = `
       <section class="fk-section">
         <h3>LegendKeeper connection</h3>
-        <p class="hint">Create a key in LegendKeeper under Project Settings → Developers → API Keys. It is stored only in this browser, never in the world, so players can't read it. The project owner needs a paid LegendKeeper plan.</p>
+        <p class="hint">Create a key with the Admin role in LegendKeeper under Project Settings → Developers → API Keys (a Member key can't see hidden pages, so they'd look deleted). It is stored only in this browser, never in the world, so players can't read it. The project owner needs a paid LegendKeeper plan.</p>
         <div class="form-group"><label>API key</label>
           <div class="form-fields"><input type="password" name="apiKey" value="${escapeHtml(ctx.key)}" autocomplete="off" placeholder="lk_...">
           <button type="button" data-action="test"><i class="fa-solid fa-plug"></i> Connect</button></div></div>
@@ -185,7 +185,10 @@ export class FoundryKeeperConfig extends ApplicationV2 {
   static async #onSubmit(event, form, formData) {
     const d = formData.object;
     const key = String(d.apiKey ?? "").trim();
-    if (key !== game.settings.get(MODULE_ID, S.apiKey)) await game.settings.set(MODULE_ID, S.apiKey, key);
+    if (key !== game.settings.get(MODULE_ID, S.apiKey)) {
+      await game.settings.set(MODULE_ID, S.apiKey, key);
+      if (!key) await game.user.setFlag(MODULE_ID, "hasKey", false); // this GM no longer offers to sync
+    }
     if ((d.projectId ?? "") !== get(S.projectId)) {
       const links = game.foundrykeeper.engine.constructor.countLinks();
       if (get(S.projectId) && links) {

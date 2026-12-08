@@ -85,11 +85,11 @@ export class SyncEngine {
   /** Re-evaluate whether this client should run the sync. */
   async refresh() {
     if (!game.user.isGM) return;
-    // keep the user flag in step with the key held in this browser
+    // Advertise a key held in this browser. Only set here, never cleared: the same GM may be logged
+    // in from two browsers (one without the key), and toggling the flag from both would ping-pong
+    // user updates forever. It's cleared when the key is removed in the settings window.
     const has = SyncEngine.hasKey();
-    if (!!game.user.getFlag(MODULE_ID, "hasKey") !== has) {
-      await game.user.setFlag(MODULE_ID, "hasKey", has);
-    }
+    if (has && !game.user.getFlag(MODULE_ID, "hasKey")) await game.user.setFlag(MODULE_ID, "hasKey", true);
     const shouldRun = has && get(S.enabled) && !!get(S.projectId) && SyncEngine.leader()?.id === game.user.id;
     if (shouldRun && !this.running) this.start();
     else if (!shouldRun && this.running) this.stop();
