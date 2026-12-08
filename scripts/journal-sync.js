@@ -363,10 +363,11 @@ export class JournalSync {
     }
     if (lkRenamed || update.name) update[`flags.${MODULE_ID}.name`] = r.name;
     if (!lkRenamed && fRenamed && doc.name !== r.name && !this.E.pullOnly && this.E.canPatch("renaming LegendKeeper pages")) {
-      // renamed in Foundry while we were away
-      await this.client.updateResource(r.id, { name: doc.name });
-      r.name = doc.name;
-      update[`flags.${MODULE_ID}.name`] = doc.name;
+      // renamed in Foundry while we were away; the baseline is the name actually sent
+      const sent = doc.name;
+      await this.client.updateResource(r.id, { name: sent });
+      r.name = sent;
+      update[`flags.${MODULE_ID}.name`] = sent;
     }
     const lkMoved = (r.parentId ?? null) !== (f.parentId ?? null);
     const curFolderId = doc.documentName === "Folder" ? doc.folder?.id ?? null : doc.folder?.id ?? null;
@@ -388,6 +389,8 @@ export class JournalSync {
       }
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
+    const recorded = update[`flags.${MODULE_ID}.name`];
+    if (recorded !== undefined && doc.name !== recorded && !this.E.pullOnly) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));
   }
 
   /**
@@ -401,10 +404,12 @@ export class JournalSync {
     this.docCache ??= new Map();
     let c = this.docCache.get(rid);
     if (!c || Date.now() - c.t > 60000) {
-      try { c = { t: Date.now(), docs: (await this.client.getResource(rid)).documents ?? [] }; }
+      try { const res = await this.client.getResource(rid); c = { t: Date.now(), docs: res.documents ?? [], isHidden: !!res.isHidden }; }
       catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
       this.docCache.set(rid, c);
     }
+    // the whole page's visibility first (a sheet-open refresh can run before the next full poll)
+    await this.reconcileHidden(page.parent, { isHidden: c.isHidden });
     const d = c.docs.find(x => x.id === did);
     if (!d) return;
     const now = !!d.isHidden, was = flag(page, "docHidden");
