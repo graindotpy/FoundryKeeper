@@ -80,7 +80,7 @@ test("html: linked output converts to LK mentions", () => {
   });
   const runs = blocks[0].content;
   assert.deepEqual(runs.filter(r => r.mention).map(r => r.mention), [
-    { resourceId: "r-varn", text: "Varn" }, { resourceId: "r-lk" },
+    { resourceId: "r-varn", text: "Varn" }, { resourceId: "r-lk", text: "Saltmarsh" },
   ]);
 });
 
