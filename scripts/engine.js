@@ -19,7 +19,7 @@ export class SyncEngine {
     this.client = null;
     this.journals = new JournalSync(this);
     this.maps = new MapSync(this);
-    this.state = {};
+    this.state = { known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
     this.running = false;
     this.timer = null;
     this.chain = Promise.resolve();
@@ -76,11 +76,11 @@ export class SyncEngine {
   /** Re-evaluate whether this client should run the sync. */
   async refresh() {
     if (!game.user.isGM) return;
-    // keep the user flag in step with the key held in this browser
+    // Advertise a key held in this browser. Only set here, never cleared: the same GM may be logged
+    // in from two browsers (one without the key), and toggling the flag from both would ping-pong
+    // user updates forever. It's cleared when the key is removed in the settings window.
     const has = SyncEngine.hasKey();
-    if (!!game.user.getFlag(MODULE_ID, "hasKey") !== has) {
-      await game.user.setFlag(MODULE_ID, "hasKey", has);
-    }
+    if (has && !game.user.getFlag(MODULE_ID, "hasKey")) await game.user.setFlag(MODULE_ID, "hasKey", true);
     const shouldRun = has && get(S.enabled) && !!get(S.projectId) && SyncEngine.leader()?.id === game.user.id;
     if (shouldRun && !this.running) this.start();
     else if (!shouldRun && this.running) this.stop();
@@ -109,7 +109,7 @@ export class SyncEngine {
 
   start() {
     this.client = this.makeClient();
-    this.state = foundry.utils.deepClone(get(S.state) ?? {});
+    this.state = SyncEngine.loadState();
     this.running = true;
     this.log(`sync started (this client is the sync leader)`);
     this.enqueue("initial sync", () => this.cycle({ initial: true }));
@@ -144,7 +144,9 @@ export class SyncEngine {
     const run = this.chain.then(async () => {
       try {
         if (!this.running && !force) return; // stopped meanwhile: skip, but still release `pending`
-        return await fn();
+        const out = await fn();
+        await this.saveState(); // persist inventories (known pages/documents/pins) after every task
+        return out;
       }
       catch (err) {
         this.lastError = { t: Date.now(), msg: `${label}: ${err.message ?? err}` };
@@ -178,11 +180,18 @@ export class SyncEngine {
 
   syncNow() { return this.enqueue("manual sync", () => this.cycle({ initial: true })); }
 
+  /** The persisted sync bookkeeping, with every inventory present (paths may run in any order). */
+  static loadState() {
+    const st = foundry.utils.deepClone(get(S.state) ?? {});
+    st.known ??= {}; st.knownDocs ??= {}; st.knownFeatures ??= {}; st.knownScenes ??= {}; st.assets ??= {};
+    return st;
+  }
+
   async saveState() {
     const json = JSON.stringify(this.state);
     if (json === this._savedState) return;
-    this._savedState = json;
     await set(S.state, foundry.utils.deepClone(this.state));
+    this._savedState = json; // only once the write succeeded, so a failed save is retried
   }
 
   // ------------------------------------------------------------ images
@@ -227,28 +236,39 @@ export class SyncEngine {
     const current = get(S.projectId);
     const linkedTo = this.state.projectId ?? null;
     if (linkedTo === current) return;
-    if (!linkedTo && SyncEngine.countLinks() > 0) {
-      // no record of the project (e.g. the state setting was reset): adopt the links if they
-      // belong to the configured project rather than unlinking and re-uploading everything
-      const sample = [...game.journal, ...game.scenes].map(d => d.flags?.[MODULE_ID]?.resourceId).find(Boolean);
-      if (sample) {
-        try { await this.client.getResource(sample); this.state.projectId = current; await this.saveState(); return; }
+    // Unlink only on an explicit, confirmed switch: a project is recorded, it differs from the
+    // configured one, and none of a sample of existing links resolves in the configured project.
+    // Anything else (no record, or links that still resolve) adopts the links; stale ones are then
+    // handled by the normal deletion rules, one by one.
+    let reset = false;
+    if (linkedTo && SyncEngine.countLinks() > 0) {
+      // the most recently changed links are the likeliest to still exist
+      const sample = [...game.journal, ...game.scenes, ...game.folders]
+        .filter(d => d.flags?.[MODULE_ID]?.resourceId)
+        .sort((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0))
+        .slice(0, 10).map(d => d.flags[MODULE_ID].resourceId);
+      reset = true;
+      for (const rid of sample) {
+        try { await this.client.getResource(rid); reset = false; break; }
         catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
       }
     }
-    if (linkedTo || SyncEngine.countLinks() > 0) {
+    if (reset) {
       const n = await SyncEngine.resetLinks();
       this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
       await set(S.mapsParentId, "");
+      this.state = { projectId: current, known: {}, knownDocs: {}, knownFeatures: {}, knownScenes: {}, assets: {} };
+    } else {
+      this.state.projectId = current;
     }
-    this.state = { projectId: current };
     this.journals.docCache?.clear();
     this._savedState = null;
     await this.saveState();
   }
 
+
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
-    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap"];
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked"];
 
   static countLinks() {
     const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
@@ -306,7 +326,7 @@ export class SyncEngine {
     const stats = this.client?.stats;
     this.client = this.makeClient();
     if (stats) this.client.stats = stats;
-    if (!this.running) this.state = foundry.utils.deepClone(get(S.state) ?? {});
+    if (!this.running) this.state = SyncEngine.loadState();
     return this.enqueue(`copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"}`, async () => {
       await this.ensureProject();
       const out = {};
@@ -352,7 +372,7 @@ export class SyncEngine {
     });
     Hooks.on("createJournalEntryPage", (page, options) => {
       if (!guard(options) || !get(S.syncJournals) || page.type !== "text") return;
-      if (!flag(page.parent, "resourceId")) return; // the entry create carries its pages
+      if (!flag(page.parent, "resourceId") || !J.inFoundryScope(page.parent)) return; // the entry create carries its pages
       this.debounce(`page:${page.uuid}`, 1500, `create page "${page.name}"`, () => J.pushPageCreate(page));
     });
     Hooks.on("updateJournalEntryPage", (page, changes, options) => {
@@ -392,7 +412,7 @@ export class SyncEngine {
       const relevant = "name" in changes || foundry.utils.hasProperty(changes, "background.src") ||
         foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`);
       if (relevant) this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
-      if ("active" in changes && changes.active && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
+      if ("active" in changes && changes.active && !M.sceneOff(scene)) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
     });
     Hooks.on("deleteScene", (scene, options) => {
       if (!guard(options) || !get(S.syncScenes)) return;
@@ -418,7 +438,8 @@ export class SyncEngine {
     // Opening a synced entry pulls its latest LK content straight away.
     const onOpen = (app) => {
       const entry = app.document ?? app.object;
-      if (!this.running || entry?.documentName !== "JournalEntry" || !flag(entry, "resourceId")) return;
+      if (!this.running || !get(S.syncJournals) || entry?.documentName !== "JournalEntry" || !flag(entry, "resourceId")) return;
+      if (!this.journals.inFoundryScope(entry)) return;
       const last = this._opened?.get(entry.id) ?? 0;
       if (Date.now() - last < 10000) return;
       (this._opened ??= new Map()).set(entry.id, Date.now());
@@ -432,7 +453,7 @@ export class SyncEngine {
     // A viewed scene's pins are checked straight away.
     Hooks.on("canvasReady", (canvas) => {
       const scene = canvas.scene;
-      if (this.running && scene && flag(scene, "mapImage") && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
+      if (this.running && scene && flag(scene, "mapImage") && !M.sceneOff(scene)) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
     });
 
     Hooks.on("userConnected", () => this.refresh());
