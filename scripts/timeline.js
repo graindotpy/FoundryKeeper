@@ -90,8 +90,11 @@ const ops = {
     // A typed date: LK picks the precision from the text. Apply the one asked for.
     if (params.formattedStart && detail && (ev.detail ?? DETAIL.day) !== detail) {
       const dropped = !!ev._uriDropped;
-      if (client().canPatch) ev = await client().updateEvent(resourceId, documentId, ev.id, { detail });
-      else {
+      if (client().canPatch) {
+        // the event exists already: a failed precision fix mustn't make the caller retry and duplicate it
+        try { ev = await client().updateEvent(resourceId, documentId, ev.id, { detail }); }
+        catch (err) { engine().warn("timeline event logged, but setting its date precision failed", err); }
+      } else {
         // no relay for PATCH: re-create it at the start LK parsed, with the precision
         const again = { ...params, start: ev.start, detail, id: newLkId() };
         delete again.formattedStart;
@@ -116,38 +119,50 @@ const ops = {
 
 const pending = new Map();
 
-/** Run an LK op here if this browser has the key, else ask the sync leader over the socket. */
+/**
+ * Run an LK op here if this browser has the key, else ask the sync leader.
+ * Socket messages carry no verified sender, so the request goes in a flag on the requesting user:
+ * only that user (or a GM) can update a user document, so the leader can trust `user.isGM`.
+ * The reply comes back over the socket.
+ */
 async function call(op, args = {}) {
   if (hasLocalKey()) return ops[op](args);
-  const leader = engine().constructor.leader();
   if (!game.user.isGM) throw new Error("only a GM can log timeline events");
+  const leader = engine().constructor.leader();
   if (!leader) throw new Error("no GM with a LegendKeeper API key is online");
   const reqId = foundry.utils.randomID();
-  return new Promise((resolve, reject) => {
+  const reply = new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(reqId); reject(new Error(`${leader.name}'s browser didn't answer`)); }, 30000);
     pending.set(reqId, { resolve, reject, timer });
-    game.socket.emit(SOCKET, { type: "timeline", reqId, to: leader.id, from: game.user.id, op, args });
   });
+  await game.user.setFlag(MODULE_ID, "timelineRequest", JSON.stringify({ reqId, to: leader.id, op, args }));
+  return reply;
 }
 
-/** Socket handler; main.js passes every module socket message here. */
-export async function onSocket(msg) {
-  if (msg?.type === "timeline" && msg.to === game.user.id) {
-    const from = game.users.get(msg.from);
-    let reply;
-    try {
-      if (!from?.isGM) throw new Error("only a GM can log timeline events");
-      if (!Object.hasOwn(ops, msg.op)) throw new Error(`unknown op ${msg.op}`);
-      reply = { ok: true, value: await ops[msg.op](msg.args ?? {}) };
-    } catch (err) { reply = { ok: false, error: err.message ?? String(err) }; }
-    game.socket.emit(SOCKET, { type: "timelineReply", reqId: msg.reqId, to: msg.from, ...reply });
-  } else if (msg?.type === "timelineReply" && msg.to === game.user.id) {
-    const p = pending.get(msg.reqId);
-    if (!p) return;
-    pending.delete(msg.reqId);
-    clearTimeout(p.timer);
-    if (msg.ok) p.resolve(msg.value); else p.reject(new Error(msg.error));
-  }
+/** On the sync leader: run a request a GM left in their user flags. */
+async function onUserUpdate(user, changes) {
+  const raw = changes?.flags?.[MODULE_ID]?.timelineRequest;
+  if (typeof raw !== "string" || !hasLocalKey()) return;
+  let req;
+  try { req = JSON.parse(raw); } catch { return; }
+  if (req?.to !== game.user.id || user.id === game.user.id) return;
+  let reply;
+  try {
+    if (!user.isGM) throw new Error("only a GM can log timeline events");
+    if (!Object.hasOwn(ops, req.op)) throw new Error(`unknown op ${req.op}`);
+    reply = { ok: true, value: await ops[req.op](req.args ?? {}) };
+  } catch (err) { reply = { ok: false, error: err.message ?? String(err) }; }
+  game.socket.emit(SOCKET, { type: "timelineReply", reqId: req.reqId, to: user.id, ...reply });
+}
+
+/** Socket handler for replies; main.js passes every module socket message here. */
+export function onSocket(msg) {
+  if (msg?.type !== "timelineReply" || msg.to !== game.user.id) return;
+  const p = pending.get(msg.reqId);
+  if (!p) return;
+  pending.delete(msg.reqId);
+  clearTimeout(p.timer);
+  if (msg.ok) p.resolve(msg.value); else p.reject(new Error(msg.error));
 }
 
 // ------------------------------------------------------------------ dates and links
@@ -384,6 +399,7 @@ async function quickLog(name) {
 }
 
 export function registerTimelineControls() {
+  Hooks.on("updateUser", onUserUpdate);
   Hooks.on("chatMessage", (log, text) => {
     const cmd = parseChatCommand(text);
     if (!cmd) return;
