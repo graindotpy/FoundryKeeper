@@ -46,7 +46,8 @@ export class JournalSync {
     const entries = new Map(), folders = new Map(), pages = new Map();
     for (const e of game.journal) {
       const rid = flag(e, "resourceId");
-      if (rid) entries.set(rid, e);
+      if (!rid) continue; // pages of an unlinked entry don't hold on to LK documents
+      entries.set(rid, e);
       for (const p of e.pages) { const d = flag(p, "documentId"); if (d) pages.set(d, p); }
     }
     for (const f of game.folders) {
@@ -467,10 +468,11 @@ export class JournalSync {
       if (!this.inFoundryScope(entry)) { delete known[rid]; continue; } // excluded: leave it alone
       this.E.log(`"${entry.name}" was deleted in (or moved out of) LegendKeeper`);
       delete known[rid];
-      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); continue; }
+      if (action === "ignore") { await entry.update({ [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt()); await this.unlinkPages(entry); continue; }
       if (action === "delete") { await entry.delete(syncOpt()); continue; }
       const archive = await this.archiveFolder();
       await entry.update({ folder: archive.id, [`flags.${MODULE_ID}.exclude`]: true, [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+      await this.unlinkPages(entry);
     }
     for (const [rid, folder] of idx.folders) {
       if (!gone(rid)) continue;
@@ -480,6 +482,16 @@ export class JournalSync {
       // kept in Foundry: exclude it, or the offline-create pass would upload it again as new
       else await folder.update({ [`flags.${MODULE_ID}.-=resourceId`]: null, [`flags.${MODULE_ID}.exclude`]: true }, syncOpt());
     }
+  }
+
+  /** Drop the LK document links of an entry's pages (the entry itself was unlinked). */
+  async unlinkPages(entry) {
+    const ups = entry.pages.filter(p => flag(p, "documentId")).map(p => ({
+      _id: p.id, [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.-=version`]: null,
+      [`flags.${MODULE_ID}.-=initialPending`]: null,
+    }));
+    for (const u of ups) delete this.E.state.knownDocs?.[entry.pages.get(u._id).flags[MODULE_ID].documentId];
+    if (ups.length) await entry.updateEmbeddedDocuments("JournalEntryPage", ups, syncOpt());
   }
 
   async archiveFolder() {
@@ -501,11 +513,15 @@ export class JournalSync {
     const idx = this.index();
     const known = (this.E.state.known ??= {});
     // deleted in Foundry while offline: known, still in LK, no entry or folder
+    // deepest first, so a deleted folder's children go before the folder itself (no HAS_CHILDREN)
+    const depth = rid => { let d = 0; for (let r = scope.inScope.get(rid); r?.parentId && scope.inScope.has(r.parentId); r = scope.inScope.get(r.parentId)) d++; return d; };
+    const missing = [];
     for (const rid of deletions ? Object.keys(known) : []) {
       if (!scope.inScope.has(rid)) { delete known[rid]; continue; }
       if (idx.entries.has(rid) || idx.folders.has(rid)) continue;
-      await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
+      missing.push(rid);
     }
+    for (const rid of missing.sort((a, b) => depth(b) - depth(a))) await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
     // folders and entries created in Foundry while offline (and everything on the first run)
     for (const f of game.folders) {
       if (f.type === "JournalEntry" && !flag(f, "resourceId") && this.inFoundryScope(f)) await this.pushFolderCreate(f);
@@ -840,6 +856,7 @@ export class JournalSync {
     if (!this.inFoundryScope(doc)) {
       // moved out of the synced folder: unlink (keeps the LK page)
       await doc.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
+      if (doc.documentName === "JournalEntry") await this.unlinkPages(doc);
       delete this.E.state.known?.[rid];
       return;
     }
