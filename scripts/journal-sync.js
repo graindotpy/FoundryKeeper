@@ -288,7 +288,7 @@ export class JournalSync {
       if (hasKids && !folder && depth < FOLDER_MAX_DEPTH()) {
         folder = await Folder.create({
           name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null, sorting: "m",
-          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, lkRank: r.rank ?? "" } },
         }, syncOpt());
         idx.folders.set(r.id, folder);
         this.E.log(`created folder "${r.name}"`);
@@ -302,7 +302,7 @@ export class JournalSync {
         if (!entry) {
           entry = await JournalEntry.create({
             name: r.name, folder: entryFolder?.id ?? null, ownership: ownershipFor(r),
-            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden } },
+            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden, lkRank: r.rank ?? "" } },
           }, syncOpt());
           idx.entries.set(r.id, entry);
           this.E.log(`imported "${r.name}" from LegendKeeper`);

@@ -8,8 +8,8 @@
  *
  * Change detection: each linked entry/folder records the LK rank (`lkRank`) and Foundry sort
  * (`fSort`) seen at the last sync. A rank that moved means LK was reordered; a sort that moved
- * means Foundry was. If only one side moved it wins; if both did (or neither has history), the
- * conflict policy decides. A container's content entry (the entry that holds an LK page's own text
+ * means Foundry was. If only one side moved it wins; if both did, the conflict policy decides
+ * (see orderDirection for new pages and folders without history). A container's content entry (the entry that holds an LK page's own text
  * inside the folder made for its child pages) always sorts first.
  */
 import { MODULE_ID, syncOpt, S, get, flag } from "./settings.js";
@@ -65,6 +65,27 @@ export function planMoves(ids, pos) {
   return moves;
 }
 
+/**
+ * Which side's order wins for one folder's siblings: "push" (Foundry -> LK) or "pull" (LK -> Foundry).
+ * Each sibling carries its current Foundry `sort` and LK `rank`, and what was recorded at the last
+ * order sync (`fSort`, `lkRank`; undefined if never). A page imported from LK records its `lkRank`
+ * but no `fSort` yet, so its LK position counts as the newer one; an entry created in Foundry has
+ * neither, so its Foundry position does. A folder with no history at all takes LK's order unless
+ * its Foundry entries were ordered by hand (distinct sorts), when the conflict policy decides.
+ * @param {{sort: number, fSort?: number, rank: string, lkRank?: string}[]} sibs
+ * @param {{mode?: "sync"|"pull"|"push", policy?: "lk"|"foundry"}} [opts]
+ */
+export function orderDirection(sibs, { mode = "sync", policy = "lk" } = {}) {
+  if (mode !== "sync") return mode;
+  const hasF = s => s.fSort !== undefined, hasL = s => s.lkRank !== undefined;
+  const byPolicy = policy === "foundry" ? "push" : "pull";
+  if (!sibs.some(s => hasF(s) || hasL(s))) return new Set(sibs.map(s => s.sort ?? 0)).size > 1 ? byPolicy : "pull";
+  const fMoved = sibs.some(s => (hasF(s) && s.sort !== s.fSort) || (!hasF(s) && !hasL(s)));
+  const lkMoved = sibs.some(s => (hasL(s) && s.rank !== s.lkRank) || (!hasF(s) && hasL(s)));
+  if (fMoved !== lkMoved) return fMoved ? "push" : "pull";
+  return byPolicy;
+}
+
 /** Foundry's display order within a folder: `sort`, then name. */
 const foundryOrder = (a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.name.localeCompare(b.name);
 
@@ -112,12 +133,8 @@ export class OrderSync {
 
     let sorts = null; // new Foundry sorts, by doc id
     if (!same) {
-      const fMoved = sibs.some(d => flag(d, "fSort") !== undefined && d.sort !== flag(d, "fSort"));
-      const lkMoved = sibs.some(d => flag(d, "lkRank") !== undefined && rankOf(d) !== flag(d, "lkRank"));
-      let dir;
-      if (mode !== "sync") dir = mode;
-      else if (fMoved !== lkMoved) dir = fMoved ? "push" : "pull";
-      else dir = get(S.conflictPolicy) === "foundry" ? "push" : "pull";
+      let dir = orderDirection(sibs.map(d => ({ sort: d.sort, fSort: flag(d, "fSort"), rank: rankOf(d), lkRank: flag(d, "lkRank") })),
+        { mode, policy: get(S.conflictPolicy) });
       // a push needs every sibling under one LK parent (pages deeper than Foundry's folder limit
       // share the deepest folder) and is never done by the pull-only copy
       const parents = new Set(sibs.map(d => scope.inScope.get(rid(d))?.parentId ?? null));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lkPositions, lisIndices, planMoves } from "../scripts/order-sync.js";
+import { lkPositions, lisIndices, planMoves, orderDirection } from "../scripts/order-sync.js";
 
 function scopeOf(list) {
   const inScope = new Map(list.map(r => [r.id, r]));
@@ -60,4 +60,31 @@ test("planMoves keeps other siblings (e.g. folders) where they are", () => {
   const pos = new Map(lk.map((id, i) => [id, i]));
   const out = apply(lk, planMoves(["c", "a", "b"], pos));
   assert.deepEqual(out.filter(x => x !== "F"), ["c", "a", "b"]);
+});
+
+test("orderDirection: the side that moved wins, the policy settles both", () => {
+  const synced = [{ sort: 1, fSort: 1, rank: "a", lkRank: "a" }, { sort: 2, fSort: 2, rank: "b", lkRank: "b" }];
+  assert.equal(orderDirection([{ ...synced[0], sort: 3 }, synced[1]]), "push");
+  assert.equal(orderDirection([{ ...synced[0], rank: "c" }, synced[1]]), "pull");
+  assert.equal(orderDirection([{ ...synced[0], sort: 3, rank: "c" }, synced[1]], { policy: "foundry" }), "push");
+  assert.equal(orderDirection([{ ...synced[0], sort: 3, rank: "c" }, synced[1]], { policy: "lk" }), "pull");
+  assert.equal(orderDirection(synced, { mode: "push" }), "push");
+});
+
+test("orderDirection: a page imported from LK keeps its LK place, even under the foundry policy", () => {
+  const synced = [{ sort: 1, fSort: 1, rank: "a", lkRank: "a" }, { sort: 2, fSort: 2, rank: "b", lkRank: "b" }];
+  // created by the import with sort 0 (so first in Foundry), LK placed it last
+  assert.equal(orderDirection([...synced, { sort: 0, rank: "c", lkRank: "c" }], { policy: "foundry" }), "pull");
+});
+
+test("orderDirection: an entry created in Foundry keeps its Foundry place", () => {
+  const synced = [{ sort: 1, fSort: 1, rank: "a", lkRank: "a" }, { sort: 2, fSort: 2, rank: "b", lkRank: "b" }];
+  assert.equal(orderDirection([...synced, { sort: 0, rank: "c" }], { policy: "lk" }), "push");
+});
+
+test("orderDirection: no history takes LK's order unless Foundry was ordered by hand", () => {
+  const fresh = [{ sort: 0, rank: "b" }, { sort: 0, rank: "a" }];
+  assert.equal(orderDirection(fresh, { policy: "foundry" }), "pull");
+  assert.equal(orderDirection([{ sort: 1, rank: "b" }, { sort: 2, rank: "a" }], { policy: "foundry" }), "push");
+  assert.equal(orderDirection([{ sort: 1, rank: "b" }, { sort: 2, rank: "a" }], { policy: "lk" }), "pull");
 });
