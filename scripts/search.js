@@ -77,9 +77,9 @@ export class LegendKeeperSearch extends ApplicationV2 {
   client() {
     const engine = game.foundrykeeper?.engine;
     // share the sync's client (and its rate-limit pacing) when this browser runs the sync
-    if (engine?.client && engine.client.projectId === get(S.projectId)) return engine.client;
     const key = game.settings.get(MODULE_ID, S.apiKey);
     const pid = get(S.projectId);
+    if (engine?.running && engine.client?.projectId === pid && engine.client.apiKey === key) return engine.client;
     if (!this._client || this._client.apiKey !== key || this._client.projectId !== pid) {
       this._client = new LKClient({ apiKey: key, projectId: pid });
     }
