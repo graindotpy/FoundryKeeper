@@ -35,8 +35,10 @@ Foundry (GM's browser)                                    LegendKeeper
 | Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
 | Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
 | Hidden document | Page with no player access (follows later hide/un-hide too) |
+| Page document (one way, from Foundry) | Image, PDF or video page of that entry (see below) |
 | Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
 | Map pin linked to a page | Map note linked to that page's entry |
+| Order of sibling pages (`rank`) | `sort` of the entries, and separately the subfolders, in a folder (both ways; a page's own content entry sorts first in its folder) |
 
 Foundry allows folders four deep; deeper LegendKeeper pages go into the deepest folder.
 
@@ -47,6 +49,16 @@ LegendKeeper stores pages as typed blocks; Foundry stores HTML. Headings, paragr
 Blocks HTML can't hold faithfully (infoboxes, meters, key-value lists, collections, embedded maps, column layouts, embeds, text fields) are shown read-only in Foundry in a dashed box and kept unchanged when the Foundry page is edited. Edit those in LegendKeeper.
 
 Every block written to Foundry carries its LegendKeeper block id (`data-lk-id`), and Foundry's editor keeps it, so editing in Foundry updates blocks in place rather than replacing the page.
+
+### Image, PDF and video pages
+
+These pages go to LegendKeeper one way, each as its own tab of the entry's page, so handouts made in Foundry exist in LegendKeeper too:
+
+- **Image page**: the image is uploaded to LegendKeeper as an asset and shown as an image block, with the caption below it.
+- **PDF page**: a link to the PDF as your Foundry server serves it. LegendKeeper's API only stores images, so the file itself stays in Foundry, and the link only opens for someone who can reach your Foundry server.
+- **Video page**: a YouTube player when the video is on YouTube, otherwise a link like a PDF.
+
+Changing the file, caption or name in Foundry updates the LegendKeeper tab. Edits made to that tab in LegendKeeper are not brought back, and the next Foundry change replaces them. Turn this off with the "Send image and PDF pages to LegendKeeper" setting.
 
 ### Conflicts
 
@@ -84,6 +96,20 @@ Configure Settings → FoundryKeeper → **Link calendar** (or `game.foundrykeep
 
 For macros and other modules, `game.foundrykeeper.calendar` has `now()`, `format(minutes, detail)`, `date(minutes)`, `setDate({ year, monthOrdinal, day, hour, minute })`, `toLegendKeeperMinutes(worldTime)`, `fromLegendKeeperMinutes(minutes)`, `calendarId` and `timeline`. The hook `foundrykeeper.calendarChanged` fires when the calendar changes.
 
+### Auto-linking names
+
+FoundryKeeper can turn page names and LegendKeeper **aliases** written in your notes into links, so notes typed quickly become cross-linked in both places.
+
+- **One entry:** "Auto-link names" in a journal sheet's header menu or the entry's right-click menu. **A folder:** right-click it → "Auto-link names in this folder".
+- **Everything:** Configure Settings → FoundryKeeper → "Auto-link names". Links every journal entry, and LegendKeeper pages that have no Foundry copy (written in LegendKeeper as mentions, with `If-Match`, so a concurrent LegendKeeper edit is never overwritten). "Count only" shows what would change first.
+- **As you write (optional settings):** "Auto-link journal pages when saved" and "Auto-link names in chat messages".
+
+Names link to the journal entry (`@UUID[...]`); a LegendKeeper page with no Foundry entry becomes a LegendKeeper mention link. For synced entries the sync then pushes the new links to LegendKeeper as mentions, so both sides end up linked. Longer names win ("Iron Gate Keep" over "Iron Gate"); names under 3 characters and names shared by two pages are never linked; text that is already a link, code, headings and the read-only LegendKeeper blocks are left alone; a page never links to itself. By default only the first mention of each page is linked on a page (and none if the page already links to it), with matching case; both are settings.
+
+Aliases come from LegendKeeper, so only a GM with an API key matches them; other users match entry names only. In chat, only entries that everyone who sees the message can open are linked.
+
+From the console: `game.foundrykeeper.autoLinkEntry(entry)` and `game.foundrykeeper.autoLinkAll({ foundry, legendKeeper, dryRun })`.
+
 ### Settings (Configure Settings → FoundryKeeper)
 
 - Check LegendKeeper every N seconds (default 30)
@@ -93,20 +119,22 @@ For macros and other modules, `game.foundrykeeper.calendar` has `now()`, `format
 - When a scene is deleted: keep its LegendKeeper map (default) or delete it
 - Player access for imported pages (default: none)
 - Hide new LegendKeeper pages created from Foundry
-- Which side wins a conflict
+- Sync page order within folders (default on)
+- Which side wins a conflict (also used when the order changed on both sides)
 
 ### Day to day
 
 - **LegendKeeper** button in the Journal sidebar: sync now (shift-click or right-click for the settings and log).
 - Journal and scene sheets get **Open in LegendKeeper** in their header menu; journal entries also get **Sync with LegendKeeper now**.
+- **Actors can be linked to a LegendKeeper page** for reference: GMs pick **Link to LegendKeeper page** in the actor sheet's header menu (or right-click the actor) and search, or paste a page link. The sheet then offers **Open in LegendKeeper**, and **Open linked journal entry** when that page is synced. Nothing is copied between the actor and the page.
 - Right-click an entry, folder or scene → **Toggle LegendKeeper sync** to exclude it.
 - `game.foundrykeeper.syncNow()` from the console.
 
 ## Limits
 
 - LegendKeeper allows 300 API requests a minute per key (120 writes). The module paces itself under that. A large first import (hundreds of pages) takes a few minutes.
-- Only `text` journal pages sync. Image, PDF and video pages stay in Foundry.
-- Sort order within folders isn't synced.
+- Only `text` journal pages sync both ways. Image, PDF and video pages go to LegendKeeper only, and PDFs and non-YouTube videos as links to Foundry.
+- Foundry always lists subfolders before entries, so page order is kept per kind: entries follow the LegendKeeper order of the entries and folders the order of the folders. Reordering in Foundry moves the page just after its previous entry (or folder) in LegendKeeper. A Foundry folder set to sort alphabetically still shows A–Z; set it to manual to see the LegendKeeper order (folders the sync creates start manual). The order of journal pages within one entry (LegendKeeper document tabs) isn't synced.
 
 ## Development
 
@@ -116,7 +144,7 @@ npm test                  # converter, coordinate and calendar unit tests (node:
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (36 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (37 checks: imports, pushes, edits, renames, folders, page order, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 `tests/e2e/calendar-lk-check.mjs` checks the calendar arithmetic against LegendKeeper's own date resolution (scratch project only), and `tests/e2e/calendar-e2e.mjs` tests calendar sync in a live world.
 
@@ -125,10 +153,13 @@ Code map:
 - `scripts/lk-client.js`: LegendKeeper API client (pacing, retries, relay for PATCH, image upload)
 - `scripts/convert.js`: LegendKeeper blocks ↔ Foundry HTML
 - `scripts/journal-sync.js`: journal structure and content sync
+- `scripts/media-pages.js`: image, PDF and video pages → LegendKeeper blocks
 - `scripts/map-sync.js`: scenes → maps, pins ↔ notes
 - `scripts/lk-calendar.js`: LegendKeeper calendar arithmetic (minutes ↔ dates, formats)
 - `scripts/calendar-sync.js`, `scripts/calendar-ui.js`: world calendar, Current date sync, `game.foundrykeeper.calendar`, the calendar window
 - `scripts/geometry.js`: map coordinates
+- `scripts/autolink.js`: finding names and aliases in HTML and LK blocks; `scripts/autolink-foundry.js`: auto-link actions, settings and menus
 - `scripts/engine.js`: leader election, queue, polling, hooks
 - `scripts/ui.js`: settings window, sidebar button, header and context menu entries
+- `scripts/actor-link.js`: actor → LegendKeeper page links (reference only)
 - `relay/`: the PATCH relay (Cloudflare Worker and Node versions)

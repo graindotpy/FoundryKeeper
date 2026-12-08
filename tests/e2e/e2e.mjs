@@ -204,6 +204,42 @@ try {
     assert.equal(c.folder, "FK E2E Kingdom");
   });
 
+  await step("order: page order within a folder follows LK, and Foundry reorders go to LK", async () => {
+    const parent = await lk("POST", "/resources", { parentId: LK_ROOT, name: "FK E2E Order" });
+    const kids = [];
+    for (const n of ["A", "B", "C"]) kids.push(await lk("POST", "/resources", { name: `FK E2E Order ${n}`, parentId: parent.id, documents: [{ type: "page", blocks: [] }] }));
+    const foundryOrder = () => ev(() => game.folders.find(f => f.flags.foundrykeeper?.resourceId && f.name === "FK E2E Order")
+      .contents.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)).map(e => e.name.replace("FK E2E Order ", "")));
+    const lkOrder = async () => (await lk("GET", `/resources?parentId=${parent.id}&limit=100`)).data
+      .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(r => r.name.replace("FK E2E Order ", ""));
+    try {
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["A", "B", "C"], "imported in LK order");
+      // reorder in LK: C first
+      await lk("POST", `/resources/${kids[2].id}/move`, { before: kids[0].id });
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["C", "A", "B"], "LK reorder reaches Foundry");
+      // reorder in Foundry: B to the top (as a sidebar drag does)
+      await ev(async () => {
+        const f = game.folders.find(x => x.flags.foundrykeeper?.resourceId && x.name === "FK E2E Order");
+        const b = f.contents.find(e => e.name === "FK E2E Order B");
+        const top = Math.min(...f.contents.map(e => e.sort));
+        await b.update({ sort: top - 1 });
+      });
+      await idle();
+      assert.deepEqual(await lkOrder(), ["B", "C", "A"], "Foundry reorder reaches LK");
+      await syncNow();
+      assert.deepEqual(await foundryOrder(), ["B", "C", "A"], "stable after a sync");
+    } finally {
+      await lk("DELETE", `/resources/${parent.id}?cascade=true`).catch(() => {});
+      await syncNow().catch(() => {});
+      await ev(async () => {
+        for (const e of game.journal.filter(x => x.name.startsWith("FK E2E Order"))) await e.delete({ foundrykeeper: true });
+        for (const f of game.folders.filter(x => x.name.startsWith("FK E2E Order"))) await f.delete({ foundrykeeper: true, deleteSubfolders: true, deleteContents: true });
+      });
+    }
+  });
+
   await step("scene: a Foundry scene creates an LK map", async () => {
     await ev(() => Scene.create({ folder: window.FK_SCENES, name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, background: { src: "nue/defaultscene/fvtt-background.webp" } }));
     await idle(180000);
@@ -300,6 +336,40 @@ try {
     assert.doesNotMatch(after.pages[0].html, /Foundry edit\./);
     const copy = after.pages.find(p => /Foundry copy/.test(p.name));
     assert.ok(copy && /Foundry edit\./.test(copy.html), "Foundry version kept");
+  });
+
+  await step("status-panel: lists the conflict and \"keep this one\" sends the kept version to LK", async () => {
+    await ev(() => game.foundrykeeper.openStatus());
+    await page.waitForSelector("#foundrykeeper-status .fk-conflict", { timeout: 15000 });
+    const listed = await page.locator("#foundrykeeper-status .fk-conflict").filter({ hasText: "FK E2E Gilded Goose" }).count();
+    assert.ok(listed >= 1, "conflict listed");
+    await page.locator("#foundrykeeper-status .fk-conflict").filter({ hasText: "FK E2E Gilded Goose" }).first().locator("[data-action=toggleConflict]").click();
+    await page.waitForSelector('#foundrykeeper-status .fk-text[data-side="copy"]', { timeout: 15000 });
+    assert.match(await page.locator('#foundrykeeper-status .fk-text[data-side="copy"]').innerText(), /Foundry edit\./);
+    assert.ok(await page.locator("#foundrykeeper-status .fk-text .fk-diff").count() >= 1, "differences highlighted");
+    await page.locator("#foundrykeeper-status [data-action=keepCopy]").click();
+    await page.locator(".application.dialog button[data-action=yes]").click();
+    await page.waitForFunction(() => !game.journal.getName("FK E2E Gilded Goose").pages.some(p => /Foundry copy/.test(p.name)), null, { timeout: 15000 });
+    await idle();
+    const e = await entryByName("FK E2E Gilded Goose");
+    assert.match(e.pages[0].html, /Foundry edit\./);
+    const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
+    assert.match(blocks.text, /Foundry edit\./, "kept version pushed to LK");
+    // a failed task is listed, can be retried, and dismissed
+    await ev(() => { let n = 0; game.foundrykeeper.engine.enqueue("FK E2E failing task", async () => { if (n++ < 1) throw new Error("boom"); }); });
+    await idle();
+    const errRow = label => page.locator("#foundrykeeper-status .fk-list > li").filter({ hasText: label });
+    const errCount = () => ev(() => game.foundrykeeper.engine.errors.filter(e => e.label.startsWith("FK E2E failing")).length);
+    await errRow("FK E2E failing task").locator("[data-action=retry]").waitFor({ timeout: 15000 });
+    await errRow("FK E2E failing task").locator("[data-action=retry]").click();
+    await idle();
+    assert.equal(await errCount(), 0, "retry succeeded and cleared the error");
+    await ev(() => game.foundrykeeper.engine.enqueue("FK E2E failing task 2", async () => { throw new Error("boom"); }));
+    await idle();
+    await errRow("FK E2E failing task 2").locator("[data-action=dismiss]").waitFor({ timeout: 15000 });
+    await errRow("FK E2E failing task 2").locator("[data-action=dismiss]").click();
+    assert.equal(await errCount(), 0, "dismissed");
+    await ev(() => foundry.applications.instances.get("foundrykeeper-status")?.close());
   });
 
   await step("offline: changes made while no sync leader was online are pushed on start", async () => {
