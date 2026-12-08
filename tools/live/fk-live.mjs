@@ -77,7 +77,9 @@ function init(name, moduleDir = CHECKOUT, project, keyFileArg) {
   if (existsSync(join(d, "instance.json"))) die(`instance "${name}" exists (stop it and delete ${d} to start over)`);
   if (!existsSync(join(HOME, "foundry-app/main.js"))) die("no Foundry app: run seed first");
   if (!existsSync(LICENSE)) die(`no Foundry license at ${LICENSE} (set FOUNDRY_LICENSE)`);
-  const used = existsSync(join(HOME, "instances")) ? readdirSync(join(HOME, "instances")).map(n => { try { return meta(n).port; } catch { return 0; } }) : [];
+  // skip folders without instance.json (another init still running, or one that failed part-way)
+  const used = (existsSync(join(HOME, "instances")) ? readdirSync(join(HOME, "instances")) : [])
+    .map(n => { try { return JSON.parse(readFileSync(join(HOME, "instances", n, "instance.json"), "utf8")).port; } catch { return 0; } });
   let port = BASE_PORT + 1; while (used.includes(port)) port++;
   for (const p of ["Config", "Data/modules", "Data/systems", "Data/worlds", "Logs"]) mkdirSync(join(d, p), { recursive: true });
   cpSync(LICENSE, join(d, "Config/license.json"));
@@ -167,10 +169,16 @@ async function lkReq(m, method, path) {
   return r.status === 204 || method === "DELETE" ? null : r.json();
 }
 
-/** The key's hourly budget (LK: 6,000 requests an hour per key, shared by every run and thread using it). */
+/**
+ * The key's hourly budget (LK: 6,000 requests an hour per key, shared by every run and thread using it).
+ * LK's headers describe whichever window is tighter: while the per-minute one (300) is shown, the hour
+ * still has more than that left, so report the hourly figure as unknown-but-healthy (Infinity).
+ */
 async function lkBudget(m) {
   const r = await fetch("https://www.legendkeeper.com/api/v3/projects", { headers: { Authorization: `Bearer ${lkKey(m)}` } });
-  return { remaining: Number(r.headers.get("x-ratelimit-remaining")), reset: new Date(Number(r.headers.get("x-ratelimit-reset")) * 1000) };
+  const limit = Number(r.headers.get("x-ratelimit-limit")), left = Number(r.headers.get("x-ratelimit-remaining"));
+  const remaining = r.status === 429 && limit >= 1000 ? 0 : limit >= 1000 ? left : Infinity;
+  return { remaining, reset: new Date(Number(r.headers.get("x-ratelimit-reset")) * 1000) };
 }
 
 async function reset(name) {
@@ -232,7 +240,7 @@ async function run(name, which = "e2e", moduleDir) {
     writeFileSync(join(instDir(name), "instance.json"), JSON.stringify({ ...meta(name), module: resolve(moduleDir) }, null, 1));
   }
   const m = meta(name);
-  // one full e2e run uses roughly 1,500-2,000 LK requests: don't start one that would run the key dry
+  // one full e2e run uses roughly 1,000-2,000 LK requests: don't start one that would run the key dry
   const before = await lkBudget(m), need = Number(process.env.FK_LK_MIN ?? 2500);
   if (!(before.remaining >= need)) die(`LK key has ${before.remaining} of its hourly requests left (need ${need}); it resets at ${before.reset.toLocaleTimeString()}`);
   await start(name); await reset(name);
@@ -242,7 +250,7 @@ async function run(name, which = "e2e", moduleDir) {
     BROWSER_CHANNEL: "chrome", PLAYWRIGHT_MODULE: pathToFileURL(join(HOME, "node_modules/playwright-core/index.mjs")).href } });
   process.exitCode = r.status ?? 1;
   const after = await lkBudget(m).catch(() => null);
-  if (after) console.log(`LK requests left this hour: ${after.remaining} (was ${before.remaining}; other runs share the key)`);
+  if (after) console.log(`LK requests left this hour: ${Number.isFinite(after.remaining) ? after.remaining : "over 300"} (other runs share the key)`);
 }
 
 async function sessions(name, n = 4) {
