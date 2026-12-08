@@ -8,6 +8,7 @@ export const S = {
   projectId: "projectId",
   lkRootId: "lkRootId",
   syncFolderId: "syncFolderId",
+  sceneFolderId: "sceneFolderId",
   mapsParentId: "mapsParentId",
   pollSeconds: "pollSeconds",
   syncJournals: "syncJournals",
@@ -37,6 +38,7 @@ export function registerSettings(onChange) {
   reg(S.projectId, { scope: "world", config: false, type: String, default: "", onChange });
   reg(S.lkRootId, { scope: "world", config: false, type: String, default: "", onChange });
   reg(S.syncFolderId, { scope: "world", config: false, type: String, default: "", onChange });
+  reg(S.sceneFolderId, { scope: "world", config: false, type: String, default: "", onChange });
   reg(S.mapsParentId, { scope: "world", config: false, type: String, default: "" });
   reg(S.relayUrl, { scope: "world", config: false, type: String, default: "", onChange });
   reg(S.state, { scope: "world", config: false, type: Object, default: {} });
