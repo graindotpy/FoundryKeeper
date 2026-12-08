@@ -19,7 +19,7 @@ export class SyncEngine {
     this.client = null;
     this.journals = new JournalSync(this);
     this.maps = new MapSync(this);
-    this.state = {};
+    this.state = { known: {}, knownDocs: {}, knownFeatures: {}, assets: {} };
     this.running = false;
     this.timer = null;
     this.chain = Promise.resolve();
@@ -109,7 +109,7 @@ export class SyncEngine {
 
   start() {
     this.client = this.makeClient();
-    this.state = foundry.utils.deepClone(get(S.state) ?? {});
+    this.state = SyncEngine.loadState();
     this.running = true;
     this.log(`sync started (this client is the sync leader)`);
     this.enqueue("initial sync", () => this.cycle({ initial: true }));
@@ -178,6 +178,13 @@ export class SyncEngine {
 
   syncNow() { return this.enqueue("manual sync", () => this.cycle({ initial: true })); }
 
+  /** The persisted sync bookkeeping, with every inventory present (paths may run in any order). */
+  static loadState() {
+    const st = foundry.utils.deepClone(get(S.state) ?? {});
+    st.known ??= {}; st.knownDocs ??= {}; st.knownFeatures ??= {}; st.assets ??= {};
+    return st;
+  }
+
   async saveState() {
     const json = JSON.stringify(this.state);
     if (json === this._savedState) return;
@@ -245,7 +252,7 @@ export class SyncEngine {
       const n = await SyncEngine.resetLinks();
       this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
       await set(S.mapsParentId, "");
-      this.state = { projectId: current };
+      this.state = { projectId: current, known: {}, knownDocs: {}, knownFeatures: {}, assets: {} };
     } else {
       this.state.projectId = current;
     }
@@ -314,7 +321,7 @@ export class SyncEngine {
     const stats = this.client?.stats;
     this.client = this.makeClient();
     if (stats) this.client.stats = stats;
-    if (!this.running) this.state = foundry.utils.deepClone(get(S.state) ?? {});
+    if (!this.running) this.state = SyncEngine.loadState();
     return this.enqueue(`copy ${direction === "toLk" ? "Foundry → LegendKeeper" : "LegendKeeper → Foundry"}`, async () => {
       await this.ensureProject();
       const out = {};

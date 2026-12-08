@@ -243,7 +243,7 @@ export class JournalSync {
     const createdPages = [];
     const idx = this.index();
     const syncRoot = this.syncFolder();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     const ownershipFor = r => ({ default: r.isHidden ? 0 : Number(get(S.playerOwnership) ?? 0) });
 
     for (const r of scope.order) {
@@ -459,7 +459,7 @@ export class JournalSync {
   async applyLkDeletions(scope) {
     const action = get(S.lkDeleteAction);
     const idx = this.index();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     const gone = rid => !scope.inScope.has(rid);
     for (const [rid, entry] of idx.entries) {
       if (!gone(rid)) continue;
@@ -473,6 +473,7 @@ export class JournalSync {
     }
     for (const [rid, folder] of idx.folders) {
       if (!gone(rid)) continue;
+      if (!this.inFoundryScope(folder)) { delete known[rid]; continue; } // excluded/out of scope: leave it alone
       delete known[rid];
       if (action === "delete" && !folder.contents.length && !folder.children.length) await folder.delete(syncOpt());
       // kept in Foundry: exclude it, or the offline-create pass would upload it again as new
@@ -497,7 +498,7 @@ export class JournalSync {
 
   async pushOfflineChanges(scope, initial, { deletions = true } = {}) {
     const idx = this.index();
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     // deleted in Foundry while offline: known, still in LK, no entry or folder
     for (const rid of deletions ? Object.keys(known) : []) {
       if (!scope.inScope.has(rid)) { delete known[rid]; continue; }
@@ -519,7 +520,7 @@ export class JournalSync {
   }
 
   async deleteLkResource(rid, name) {
-    const known = this.E.state.known;
+    const known = (this.E.state.known ??= {});
     if (get(S.foundryDeleteAction) !== "delete") { delete known[rid]; return; }
     try {
       await this.client.deleteResource(rid);
@@ -722,7 +723,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
     }, syncOpt());
-    this.E.state.known[r.id] = 1;
+    (this.E.state.known ??= {})[r.id] = 1;
     this.E.log(`created LegendKeeper page "${folder.name}" for folder`);
     return r.id;
   }
@@ -759,7 +760,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
     }, syncOpt());
-    this.E.state.known[r.id] = 1;
+    (this.E.state.known ??= {})[r.id] = 1;
     // link pages to the created documents (same order), then pull them back for block ids
     const docs = (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type));
     for (let i = 0; i < first.length && i < docs.length; i++) {
@@ -830,7 +831,7 @@ export class JournalSync {
     if (!this.inFoundryScope(doc)) {
       // moved out of the synced folder: unlink (keeps the LK page)
       await doc.update({ [`flags.${MODULE_ID}.-=resourceId`]: null }, syncOpt());
-      delete this.E.state.known[rid];
+      delete this.E.state.known?.[rid];
       return;
     }
     const update = {};
