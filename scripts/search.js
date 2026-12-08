@@ -111,6 +111,7 @@ export class LegendKeeperSearch extends ApplicationV2 {
 
   _schedule(q) {
     this.query = q;
+    this._seq++; // a newer query supersedes any search (and pending Enter) still in flight
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this.search(q), DEBOUNCE_MS);
   }
@@ -121,17 +122,17 @@ export class LegendKeeperSearch extends ApplicationV2 {
     this._timer = null;
     const query = String(q ?? "").trim().slice(0, 500);
     const seq = ++this._seq;
-    if (!query) { this.results = []; this.status = ""; return this._drawResults(); }
+    if (!query) { this.results = []; this.status = ""; this._drawResults(); return this.results; }
     this.status = "Searching…";
     this._drawStatus();
     try {
       const res = await this.client().get(this.client().p("/search"), { query: { q: query, limit: 30 }, retries: 1 });
-      if (seq !== this._seq) return;
+      if (seq !== this._seq) return null;
       this.results = shapeResults(res?.data, findLinked);
       this.selected = 0;
       this.status = this.results.length ? "" : `Nothing in LegendKeeper matches “${query}”.`;
     } catch (err) {
-      if (seq !== this._seq) return;
+      if (seq !== this._seq) return null;
       console.warn("FoundryKeeper | search failed", err);
       this.results = [];
       this.status = `Search failed: ${err.status === 401 || err.status === 403 ? "LegendKeeper refused the API key." : err.message}`;
@@ -179,7 +180,11 @@ export class LegendKeeperSearch extends ApplicationV2 {
       ev.preventDefault();
       // Enter straight after typing: search first if the debounce hasn't fired yet
       if (this._timer && this.query.trim()) {
-        this.search(this.query).then(() => this.results[0] && this.openResult(this.results[0], { lk: ev.shiftKey }));
+        const shift = ev.shiftKey;
+        this.search(this.query).then(results => {
+          // only open if this search is still the latest one (the user may have kept typing)
+          if (results?.length && results === this.results) this.openResult(results[0], { lk: shift });
+        });
         return;
       }
       const r = this.results[this.selected];
