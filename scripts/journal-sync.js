@@ -161,7 +161,8 @@ export class JournalSync {
       if (!this.syncable(page)) continue;
       const f = flags(page);
       const html = this.pageSource(page);
-      if (!f.initialPending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page))) continue;
+      // unchanged and nothing pending (an explicit copy retries pending images straight away)
+      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page))) continue;
       if (isMediaPage(page)) { await this.pushPage(page, { ctx, pushOnly: true }); continue; } // one way: Foundry's file wins
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
       if (lk.version !== f.version && !f.initialPending) {
@@ -190,7 +191,7 @@ export class JournalSync {
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent) || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
-      await this.reconcileDocHidden(page);
+      await this.reconcileDocHidden(page, { fresh: true });
       if (isMediaPage(page)) continue; // image/PDF/video pages only go Foundry -> LK
       const f = flags(page);
       const html = page.text?.content ?? "";
@@ -281,7 +282,9 @@ export class JournalSync {
       for (let p = r.parentId; p && scope.inScope.has(p); p = scope.inScope.get(p).parentId) {
         const f = idx.folders.get(p); if (f) { parentFolder = f; break; }
       }
-      // the destination folder (or one above it) is excluded: don't import new descendants into it
+      // the destination folder (or one above it, including the sync root) is excluded: don't import
+      // new descendants into it
+      if (syncRoot && [syncRoot, ...syncRoot.ancestors].some(f => flag(f, "exclude"))) return;
       if (parentFolder && parentFolder.id !== syncRoot?.id && !this.inFoundryScope(parentFolder)) return;
       // previously known but now missing in Foundry: deleted in Foundry while offline -> handled in pushOfflineChanges
       const wasKnown = !!known[r.id];
@@ -415,12 +418,12 @@ export class JournalSync {
    * -> the page gets no player access; visible again -> the page inherits the entry's access.
    * LK only reports this on the full resource, which is fetched at most once a minute per resource.
    */
-  async reconcileDocHidden(page) {
+  async reconcileDocHidden(page, { fresh = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     this.docCache ??= new Map();
     let c = this.docCache.get(rid);
-    if (!c || Date.now() - c.t > 60000) {
+    if (fresh || !c || Date.now() - c.t > 60000) {
       try { const res = await this.client.getResource(rid); c = { t: Date.now(), docs: res.documents ?? [], isHidden: !!res.isHidden }; }
       catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
       this.docCache.set(rid, c);
@@ -518,7 +521,7 @@ export class JournalSync {
   async unlinkPages(entry) {
     const ups = entry.pages.filter(p => flag(p, "documentId")).map(p => ({
       _id: p.id, [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.-=version`]: null,
-      [`flags.${MODULE_ID}.-=initialPending`]: null,
+      [`flags.${MODULE_ID}.-=initialPending`]: null, [`flags.${MODULE_ID}.-=initialSent`]: null,
     }));
     for (const u of ups) delete this.E.state.knownDocs?.[entry.pages.get(u._id).flags[MODULE_ID].documentId];
     if (ups.length) await entry.updateEmbeddedDocuments("JournalEntryPage", ups, syncOpt());
@@ -605,10 +608,10 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did || !this.syncable(page) || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
-    // visibility first, so newly hidden text is never shown to players
-    await this.reconcileDocHidden(page);
     if (isMediaPage(page)) {
-      // content goes one way: push when the file, caption or name changed in Foundry; LK edits are not pulled
+      // visibility first; content goes one way: push when the file, caption or name changed in
+      // Foundry (or a first upload or image retry is due); LK edits are not pulled
+      await this.reconcileDocHidden(page);
       this.checked.set(did, Date.now());
       const f = flags(page);
       const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
@@ -622,12 +625,17 @@ export class JournalSync {
       throw err;
     }
     this.checked.set(did, Date.now());
+    // visibility before any content moves; a new LK version is checked against fresh visibility
+    // (read after the blocks), so newly hidden text is never shown to players
+    await this.reconcileDocHidden(page, { fresh: lk.version !== flag(page, "version") });
     const f = flags(page);
     const html = page.text?.content ?? "";
     if (f.initialPending) {
-      // the first upload never completed: finish it (LK holds only what we created) rather than
-      // treating LK's empty/initial document as a competing edit
-      return this.pushPage(page, { ctx, lkVersion: lk.version });
+      // The first upload never completed. If LK still holds only what we created (empty, or the
+      // content we sent), finish it; if someone edited it meanwhile, that's a real conflict.
+      const untouched = (f.initialSent ?? [hashString(canonicalBlocks([]))]).includes(hashString(canonicalBlocks(lk.blocks)));
+      if (untouched) return this.pushPage(page, { ctx, lkVersion: lk.version });
+      return this.resolveConflict(page, lk, ctx);
     }
     // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
     // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
@@ -692,6 +700,7 @@ export class JournalSync {
         [`flags.${MODULE_ID}.imagePending`]: true,
         [`flags.${MODULE_ID}.imageTry`]: Date.now(),
         [`flags.${MODULE_ID}.initialPending`]: false,
+        [`flags.${MODULE_ID}.-=initialSent`]: null,
       }, syncOpt());
       this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
       return;
@@ -704,6 +713,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.hash`]: hashString(html),
       [`flags.${MODULE_ID}.imagePending`]: false,
       [`flags.${MODULE_ID}.initialPending`]: false,
+      [`flags.${MODULE_ID}.-=initialSent`]: null,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -770,6 +780,7 @@ export class JournalSync {
     if (pushed) {
       update[`flags.${MODULE_ID}.hash`] = hashString(expectSource ?? this.pageSource(page));
       update[`flags.${MODULE_ID}.initialPending`] = false;
+      update[`flags.${MODULE_ID}.-=initialSent`] = null;
       // the image couldn't be uploaded, so LK got a placeholder: retry later, as for text pages
       const lossy = !!this.lossy?.has(page.id);
       update[`flags.${MODULE_ID}.imagePending`] = lossy;
@@ -868,7 +879,8 @@ export class JournalSync {
     const n = Math.min(first.length, docs.length);
     const links = [];
     for (let i = 0; i < n; i++) {
-      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true });
+      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true,
+        [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks(documents[i].blocks))] });
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
     }
     if (links.length) await entry.updateEmbeddedDocuments("JournalEntryPage", links, syncOpt());
@@ -904,10 +916,12 @@ export class JournalSync {
       docId = d.id;
     }
     // initialPending: the LK document exists but our first upload hasn't been confirmed yet
-    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
-    (this.E.state.knownDocs ??= {})[docId] = 1;
     const html = this.pageSource(page);
     const blocks = await this.pageBlocks(page, ctx);
+    // initialSent: what LK may hold if only we touched it (the new empty document, or our upload)
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true,
+      [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks([])), hashString(canonicalBlocks(blocks))] }, syncOpt());
+    (this.E.state.knownDocs ??= {})[docId] = 1;
     const res = await this.client.putBlocks(rid, docId, blocks);
     await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx, { expectHtml: html, pushed: true });
   }
