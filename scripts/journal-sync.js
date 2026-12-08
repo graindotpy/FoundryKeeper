@@ -588,7 +588,8 @@ export class JournalSync {
   // ------------------------------------------------------------ content
 
   async checkContent(budget, idx, ctx, skip = new Set()) {
-    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
+    // pages that don't sync (media pages with that setting off) must not take round-robin slots
+    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.syncable(p) && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
     const dirty = pages.filter(p => flag(p, "initialPending") || hashString(this.pageSource(p)) !== flag(p, "hash") ||
       (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
