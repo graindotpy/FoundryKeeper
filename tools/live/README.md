@@ -54,7 +54,7 @@ because the public relay only answers CORS for the real Foundry origins.
 The PC easily runs many Foundry servers and GM sessions at once (6 GMs log in in about 7 s on the GPU).
 What runs out is LegendKeeper's per-key budget: **6,000 requests an hour** (and 300 a minute, 120 writes
 a minute), shared by every run and every thread using that key. One full `e2e` run uses roughly
-1,500-2,000 requests; three at once on one key emptied the hour's budget, which then blocked every
+1,000-2,000 requests; three at once on one key emptied the hour's budget, which then blocked every
 other user of the key until it reset. So:
 
 - `run` checks the key's remaining hourly budget first and refuses to start below `FK_LK_MIN`
