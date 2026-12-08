@@ -4,10 +4,12 @@
  *
  * Env: CDP_URL (optional, http://<ip>:9223; default launches local headless Chromium), PLAYWRIGHT_MODULE, FOUNDRY_URL, FOUNDRY_WORLD (must match the active world),
  *      FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT, RELAY_URL (a relay the browser can reach),
- *      ONLY (optional comma-separated step ids, e.g. configure,bulk-to-lk)
+ *      ONLY (optional comma-separated step ids, e.g. configure,bulk-to-lk),
+ *      BROWSER_CHANNEL (optional, e.g. "chrome": launch that installed browser with its real GPU instead of SwiftShader),
+ *      FK_E2E_ROOT (optional LK root page name, default "FK E2E Root": give each parallel run its own)
  * Never point this at a real campaign: it creates and deletes journals, scenes and LK pages.
- * Everything it makes lives under its own scope (LK page "FK E2E Root", journal folder "FK E2E Root",
- * scene folder "FK E2E Scenes"); the module's world settings are put back when it finishes, so it can
+ * Everything it makes lives under its own scope (LK page "FK E2E Root" with the synced maps under its child
+ * "FK E2E Scenes", journal folder "FK E2E Root", scene folder "FK E2E Scenes"); the module's world settings are put back when it finishes, so it can
  * share a test world with other work. Only one GM client syncs per world: if another GM with an API
  * key is the sync leader, the run stops at the first step.
  */
@@ -20,21 +22,34 @@ const FOUNDRY = env("FOUNDRY_URL"), WORLD = env("FOUNDRY_WORLD"), PROJECT = env(
 const KEY = readFileSync(env("LK_KEY_FILE"), "utf8").trim();
 const PW = process.env.FOUNDRY_PW_FILE ? readFileSync(process.env.FOUNDRY_PW_FILE, "utf8").trim() : "";
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(",")) : null;
-let LK_ROOT = null, savedSettings = null;
-const SHARED_SETTINGS = ["enabled", "projectId", "relayUrl", "lkRootId", "syncFolderId", "sceneFolderId", "pollSeconds",
+const ROOT_NAME = process.env.FK_E2E_ROOT || "FK E2E Root";
+let LK_ROOT = null, LK_MAPS = null, savedSettings = null;
+const SHARED_SETTINGS = ["enabled", "projectId", "relayUrl", "lkRootId", "mapsParentId", "syncFolderId", "sceneFolderId", "pollSeconds",
   "syncJournals", "syncScenes", "syncPins", "pushNotes", "lkDeleteAction", "foundryDeleteAction", "sceneDeleteAction",
   "playerOwnership", "createHidden", "conflictPolicy", "state"];
 
+// parallel runs share the key's rate limits: wait out a 429 like the module's own client does
 const lk = async (method, path, body) => {
-  const r = await fetch(`https://www.legendkeeper.com/api/v3/projects/${PROJECT}${path}`, {
-    method, headers: { Authorization: `Bearer ${KEY}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let r;
+  for (let attempt = 0; ; attempt++) {
+    r = await fetch(`https://www.legendkeeper.com/api/v3/projects/${PROJECT}${path}`, {
+      method, headers: { Authorization: `Bearer ${KEY}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status !== 429 || attempt >= 6) break;
+    await new Promise(res => setTimeout(res, (Number(r.headers.get("retry-after")) || 2 ** attempt) * 1000));
+  }
   const t = await r.text();
   if (!r.ok) throw new Error(`${method} ${path} ${r.status} ${t}`);
   return t ? JSON.parse(t) : null;
 };
-const lkList = async () => { const out = []; let c; do { const r = await lk("GET", `/resources?limit=100${c ? `&cursor=${c}` : ""}`); out.push(...r.data); c = r.hasMore ? r.nextCursor : null; } while (c); return out; };
+/** Every LK resource under this run's root page (other runs share the project). */
+const lkList = async () => {
+  const out = []; let c; do { const r = await lk("GET", `/resources?limit=100${c ? `&cursor=${c}` : ""}`); out.push(...r.data); c = r.hasMore ? r.nextCursor : null; } while (c);
+  const byId = new Map(out.map(r => [r.id, r]));
+  const mine = r => { for (let p = byId.get(r.parentId); p; p = byId.get(p.parentId)) if (p.id === LK_ROOT) return true; return false; };
+  return out.filter(mine);
+};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** A w x h gradient PNG, for test map images. */
 function testPng(w = 512, h = 384) {
@@ -54,6 +69,7 @@ if (!projects.data.some(p => p.id === PROJECT) || projects.data.length !== 1) th
 // which Foundry's canvas needs). PLAYWRIGHT_MODULE picks the playwright build matching that browser.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-core");
 const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL)
+  : process.env.BROWSER_CHANNEL ? await chromium.launch({ channel: process.env.BROWSER_CHANNEL, args: ["--enable-gpu", "--ignore-gpu-blocklist"] })
   : await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const context = browser.contexts()[0] ?? await browser.newContext({ viewport: { width: 1600, height: 1000 } });
 const page = await context.newPage();
@@ -86,7 +102,10 @@ try {
 
   // the test's own scope
   const roots = (await lk("GET", "/resources?parentId=root&limit=100")).data;
-  LK_ROOT = roots.find(r => r.name === "FK E2E Root")?.id ?? (await lk("POST", "/resources", { name: "FK E2E Root" })).id;
+  LK_ROOT = roots.find(r => r.name === ROOT_NAME)?.id ?? (await lk("POST", "/resources", { name: ROOT_NAME })).id;
+  // synced maps go under the run's root too (the module skips its maps parent when syncing journals)
+  const kids = (await lk("GET", `/resources?parentId=${LK_ROOT}&limit=100`)).data;
+  LK_MAPS = kids.find(r => r.name === "FK E2E Scenes")?.id ?? (await lk("POST", "/resources", { parentId: LK_ROOT, name: "FK E2E Scenes", iconGlyph: "map" })).id;
   await ev(async () => {
     window.FK_ROOT = (game.folders.find(f => f.type === "JournalEntry" && f.name === "FK E2E Root" && !f.folder)
       ?? await Folder.create({ name: "FK E2E Root", type: "JournalEntry" })).id;
@@ -96,8 +115,9 @@ try {
   savedSettings = await ev(keys => Object.fromEntries(keys.map(k => [k, game.settings.get("foundrykeeper", k)])), SHARED_SETTINGS);
 
   await step("configure: connect and run the first sync", async () => {
-    await ev(async ({ key, project, relay, root }) => {
+    await ev(async ({ key, project, relay, root, maps }) => {
       await game.settings.set("foundrykeeper", "lkRootId", root);
+      await game.settings.set("foundrykeeper", "mapsParentId", maps);
       await game.settings.set("foundrykeeper", "syncFolderId", window.FK_ROOT);
       await game.settings.set("foundrykeeper", "sceneFolderId", window.FK_SCENES);
       await game.settings.set("foundrykeeper", "apiKey", key);
@@ -107,7 +127,7 @@ try {
       await game.settings.set("foundrykeeper", "relayUrl", relay);
       await game.settings.set("foundrykeeper", "enabled", true);
       await game.foundrykeeper.engine.refresh();
-    }, { key: KEY, project: PROJECT, relay: process.env.RELAY_URL ?? "", root: LK_ROOT });
+    }, { key: KEY, project: PROJECT, relay: process.env.RELAY_URL ?? "", root: LK_ROOT, maps: LK_MAPS });
     const leader = await ev(() => game.foundrykeeper.engine.constructor.leader()?.name);
     if (leader !== process.env.FOUNDRY_USER) throw new Error(`another GM (${leader}) is the sync leader in this world; not running`);
     await page.waitForFunction(() => game.foundrykeeper.engine.running, null, { timeout: 10000 });
@@ -207,7 +227,7 @@ try {
   await step("order: page order within a folder follows LK, and Foundry reorders go to LK", async () => {
     const parent = await lk("POST", "/resources", { parentId: LK_ROOT, name: "FK E2E Order" });
     const kids = [];
-    for (const n of ["A", "B", "C"]) kids.push(await lk("POST", "/resources", { name: `FK E2E Order ${n}`, parentId: parent.id, documents: [{ type: "page", blocks: [] }] }));
+    for (const n of ["A", "B", "C"]) kids.push(await lk("POST", "/resources", { name: `FK E2E Order ${n}`, parentId: parent.id, documents: [{ type: "page" }] })); // LK now rejects an empty block list
     const foundryOrder = () => ev(() => game.folders.find(f => f.flags.foundrykeeper?.resourceId && f.name === "FK E2E Order")
       .contents.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)).map(e => e.name.replace("FK E2E Order ", "")));
     const lkOrder = async () => (await lk("GET", `/resources?parentId=${parent.id}&limit=100`)).data
