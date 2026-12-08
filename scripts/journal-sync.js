@@ -158,7 +158,8 @@ export class JournalSync {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
       const f = flags(page);
       const html = page.text?.content ?? "";
-      if (!f.initialPending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
+      // unchanged and nothing pending (an explicit copy retries pending images straight away)
+      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
       if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
