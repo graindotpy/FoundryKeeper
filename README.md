@@ -1,0 +1,114 @@
+# FoundryKeeper
+
+A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](https://www.legendkeeper.com) project.
+
+- **Journals sync both ways.** A journal entry created or edited in Foundry appears in LegendKeeper, and a page created or edited in LegendKeeper appears in Foundry. Renames, moves between folders, and deletions follow too.
+- **Scenes become LegendKeeper maps (one way).** Each scene with an image background gets a LegendKeeper map with that image. Renaming the scene or changing its background updates the map. Nothing on the LegendKeeper map changes the scene, except pins:
+- **Pins become map notes.** A pin on a scene's LegendKeeper map appears on the scene as a map note, linked to the synced journal entry for the page the pin points at. Notes you add on the scene go back to LegendKeeper as pins, and moving either moves the other.
+
+- **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
+
+## How it works
+
+```
+Foundry (GM's browser)                                    LegendKeeper
+  FoundryKeeper module ── GET / POST / PUT / DELETE ──────> /api/v3
+        │
+        └──────────────── PATCH ──> relay (Worker) ───────> /api/v3
+```
+
+- The sync runs in one GM's browser: the active GM with the lowest user id among GMs who saved a LegendKeeper API key. Foundry fires document hooks on every client, so that browser sees changes made by anyone. If no such GM is online, nothing syncs; changes made meanwhile on either side are picked up when one logs in.
+- The API key is stored per browser (a client setting), never in the world, so players can't read it.
+- LegendKeeper's API answers CORS for browsers, so the module calls it directly. **Except PATCH:** LegendKeeper's CORS headers leave it out, and renames, map images and pin moves need it. The [relay](relay/) forwards requests to the LegendKeeper API unchanged and adds the missing CORS header. It also serves LegendKeeper images to the browser (`/asset?url=`), which the LegendKeeper → Foundry map copy needs. It stores nothing. Without a relay, journals still sync both ways, pins still sync (moves re-create the pin), but renames don't reach LegendKeeper and scene maps get no image.
+- LegendKeeper has no change feed and doesn't bump `updatedAt` for content edits, so the module polls: the resource list every cycle (names, tree, documents, deletions), and each page's content `version` a few pages per cycle, plus immediately when you open a synced journal entry.
+
+### Mapping
+
+| LegendKeeper | Foundry |
+|---|---|
+| Page (resource) | Journal entry |
+| Page document (type `page`) | Text page of that entry |
+| Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
+| Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
+| Hidden document | Page with no player access (follows later hide/un-hide too) |
+| Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
+| Map pin linked to a page | Map note linked to that page's entry |
+
+Foundry allows folders four deep; deeper LegendKeeper pages go into the deepest folder.
+
+### Content conversion
+
+LegendKeeper stores pages as typed blocks; Foundry stores HTML. Headings, paragraphs and text formatting, links, lists, task lists, tables, quotes, callouts, code, rules, images, expandable sections and **secrets** (LegendKeeper secret blocks ↔ Foundry secret sections) convert both ways. **Mentions** of synced pages become `@UUID[...]` links, and Foundry links to synced entries become LegendKeeper mentions. Images in Foundry journals are uploaded to LegendKeeper as assets.
+
+Blocks HTML can't hold faithfully (infoboxes, meters, key-value lists, collections, embedded maps, column layouts, embeds, text fields) are shown read-only in Foundry in a dashed box and kept unchanged when the Foundry page is edited. Edit those in LegendKeeper.
+
+Every block written to Foundry carries its LegendKeeper block id (`data-lk-id`), and Foundry's editor keeps it, so editing in Foundry updates blocks in place rather than replacing the page.
+
+### Conflicts
+
+If a page changed on both sides since the last sync, the "When a page changed in both places" setting picks the winner (LegendKeeper by default). The other version is kept as an extra journal page named "… (Foundry copy …)", which doesn't sync. Pushes use LegendKeeper's `If-Match` versioning, so a LegendKeeper edit made mid-push is never overwritten silently.
+
+## Setup
+
+1. **Install** the module from its manifest URL: `https://github.com/graindotpy/foundrykeeper/releases/latest/download/module.json`, and enable it in your world.
+2. **Get an API key** in LegendKeeper: Project Settings → Developers → API Keys, with the **Admin** role. The project owner needs a paid plan. (A Member key can't see hidden pages, so hiding a page in LegendKeeper would look like deleting it.)
+3. **Relay** (recommended): deploy [`relay/worker.js`](relay/worker.js) as a Cloudflare Worker (or run [`relay/server.mjs`](relay/server.mjs) anywhere with Node 18+; there's a Dockerfile). Set `ALLOWED_ORIGINS` to the address(es) you open Foundry at, e.g. `https://foundry.example.com,http://192.168.1.10:30000`. If Foundry is served over HTTPS, the relay must be HTTPS too.
+4. In Foundry, click **LegendKeeper** at the top of the Journal sidebar (or Configure Settings → FoundryKeeper → Connect LegendKeeper). Paste the key, click Connect, choose the project, fill in the relay URL, and optionally limit the sync to one LegendKeeper page, one journal folder and/or one scene folder. Tick **Sync enabled** and Save.
+
+The first sync imports every LegendKeeper page in scope and uploads every Foundry journal entry and scene in scope. Try it on a copy of your world first.
+
+### One-off copies
+
+The settings window has two buttons that copy everything in scope one way, whether or not ongoing sync is enabled. Items already linked aren't duplicated, nothing is deleted, and each copy only writes to its destination: LegendKeeper → Foundry never sends anything to LegendKeeper (Foundry edits on linked pages are kept and pushed later by ongoing sync).
+
+- **Foundry → LegendKeeper**: a LegendKeeper page for every unlinked journal entry and folder (keeping the folder tree), a map for every scene with an image background, and a pin for every map note on those scenes. Use it to seed a new LegendKeeper project from an existing world.
+- **LegendKeeper → Foundry**: a journal entry for every unlinked page (and the latest content for linked ones), and a new scene for every LegendKeeper map, with the map image saved under `worlds/<world>/foundrykeeper/` and its pins as notes. Those scenes stay linked to their LegendKeeper maps afterwards, like scenes made in Foundry. Downloading map images needs the relay (LegendKeeper's image host sends no CORS headers); tiled legacy maps without a single image are skipped.
+
+From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundrykeeper.importFromLegendKeeper()`, each taking `{ journals, maps }` to limit what's copied.
+
+Switching the world to a different LegendKeeper project unlinks everything first (after a confirmation); nothing is deleted on either side, and the next sync links the world to the new project as on a first sync.
+
+### Settings (Configure Settings → FoundryKeeper)
+
+- Check LegendKeeper every N seconds (default 30)
+- Sync journals / create maps from scenes / add LegendKeeper pins to scenes / add Foundry notes to LegendKeeper
+- When a page is deleted in LegendKeeper: move the entry to a "LegendKeeper (deleted)" folder (default), delete it, or keep it unsynced
+- When an entry is deleted in Foundry: delete the LegendKeeper page (default; LegendKeeper keeps it restorable) or keep it
+- When a scene is deleted: keep its LegendKeeper map (default) or delete it
+- Player access for imported pages (default: none)
+- Hide new LegendKeeper pages created from Foundry
+- Which side wins a conflict
+
+### Day to day
+
+- **LegendKeeper** button in the Journal sidebar: sync now (shift-click or right-click for the settings and log).
+- Journal and scene sheets get **Open in LegendKeeper** in their header menu; journal entries also get **Sync with LegendKeeper now**.
+- Right-click an entry, folder or scene → **Toggle LegendKeeper sync** to exclude it.
+- `game.foundrykeeper.syncNow()` from the console.
+
+## Limits
+
+- LegendKeeper allows 300 API requests a minute per key (120 writes). The module paces itself under that. A large first import (hundreds of pages) takes a few minutes.
+- Only `text` journal pages sync. Image, PDF and video pages stay in Foundry.
+- Sort order within folders isn't synced.
+
+## Development
+
+```
+npm install
+npm test                  # converter + coordinate unit tests (node:test, linkedom)
+./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
+```
+
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (36 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+
+Code map:
+
+- `scripts/lk-client.js`: LegendKeeper API client (pacing, retries, relay for PATCH, image upload)
+- `scripts/convert.js`: LegendKeeper blocks ↔ Foundry HTML
+- `scripts/journal-sync.js`: journal structure and content sync
+- `scripts/map-sync.js`: scenes → maps, pins ↔ notes
+- `scripts/geometry.js`: map coordinates
+- `scripts/engine.js`: leader election, queue, polling, hooks
+- `scripts/ui.js`: settings window, sidebar button, header and context menu entries
+- `relay/`: the PATCH relay (Cloudflare Worker and Node versions)

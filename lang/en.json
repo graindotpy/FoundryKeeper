@@ -1,0 +1,43 @@
+{
+  "FOUNDRYKEEPER": {
+    "Menu": {
+      "Name": "LegendKeeper connection",
+      "Label": "Connect LegendKeeper",
+      "Hint": "API key, project, what to sync, and the sync status and log."
+    },
+    "Settings": {
+      "pollSeconds": { "Name": "Check LegendKeeper every (seconds)", "Hint": "How often the sync leader looks for changes made in LegendKeeper. Each check uses a few API requests; LegendKeeper allows 300 a minute." },
+      "syncJournals": { "Name": "Sync journals", "Hint": "Two-way sync between journal entries and LegendKeeper pages." },
+      "syncScenes": { "Name": "Create LegendKeeper maps from scenes", "Hint": "Each scene with an image background gets a LegendKeeper map (one way: Foundry to LegendKeeper)." },
+      "syncPins": { "Name": "Add LegendKeeper pins to scenes", "Hint": "Pins on a scene's LegendKeeper map appear as map notes, linked to the synced journal entry." },
+      "pushNotes": { "Name": "Add Foundry map notes to LegendKeeper", "Hint": "Map notes placed on a synced scene become pins on its LegendKeeper map, and moving either moves the other." },
+      "lkDeleteAction": {
+        "Name": "When a page is deleted in LegendKeeper",
+        "Hint": "What happens to its Foundry journal entry.",
+        "archive": "Move it to a \"LegendKeeper (deleted)\" folder",
+        "delete": "Delete it in Foundry",
+        "ignore": "Keep it and stop syncing it"
+      },
+      "foundryDeleteAction": {
+        "Name": "When a journal entry is deleted in Foundry",
+        "Hint": "LegendKeeper keeps deleted pages restorable.",
+        "delete": "Delete the LegendKeeper page",
+        "ignore": "Keep the LegendKeeper page"
+      },
+      "sceneDeleteAction": {
+        "Name": "When a scene is deleted in Foundry",
+        "Hint": "Its LegendKeeper map may hold pins you added there.",
+        "delete": "Delete the LegendKeeper map",
+        "ignore": "Keep the LegendKeeper map"
+      },
+      "playerOwnership": { "Name": "Player access to imported pages", "Hint": "Default ownership for journal entries imported from LegendKeeper. Pages hidden in LegendKeeper always import as GM-only." },
+      "createHidden": { "Name": "Hide new LegendKeeper pages", "Hint": "Pages created in LegendKeeper from Foundry journals are hidden from LegendKeeper members who aren't admins." },
+      "conflictPolicy": {
+        "Name": "When a page changed in both places",
+        "Hint": "The other version is kept as an extra journal page that doesn't sync.",
+        "lk": "LegendKeeper wins",
+        "foundry": "Foundry wins"
+      }
+    }
+  }
+}

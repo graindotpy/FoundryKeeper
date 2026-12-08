@@ -1,0 +1,13 @@
+{
+  "name": "foundrykeeper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Foundry VTT <-> LegendKeeper sync module",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.15"
+  }
+}

@@ -1,0 +1,60 @@
+/**
+ * FoundryKeeper: keep Foundry VTT journals and scenes in step with a LegendKeeper project.
+ * See README.md for the sync model.
+ */
+import { MODULE_ID, registerSettings, flag } from "./settings.js";
+import { SyncEngine } from "./engine.js";
+import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+
+const SOCKET = `module.${MODULE_ID}`;
+let engine;
+let refreshTimer;
+const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => engine?.refresh(), 250); };
+
+function init() {
+  engine = new SyncEngine();
+  registerSettings(refreshSoon);
+  registerMenu();
+  registerDirectoryButton();
+  registerDocumentControls();
+  game.foundrykeeper = {
+    engine,
+    FoundryKeeperConfig,
+    /** Run a full sync now (on whichever GM client is the sync leader). */
+    syncNow() {
+      if (engine.running) return engine.syncNow();
+      if (SyncEngine.leader()) { game.socket.emit(SOCKET, { type: "syncNow" }); ui.notifications.info("FoundryKeeper: asked the sync leader to sync."); }
+      else ui.notifications.warn("FoundryKeeper: no GM with a LegendKeeper API key is online.");
+    },
+    /** One-off copy of everything in scope from Foundry to LegendKeeper (journals, scenes, notes). */
+    importToLegendKeeper(options) { return engine.bulkCopy("toLk", options); },
+    /** One-off copy of everything in scope from LegendKeeper to Foundry (pages, and maps as scenes). */
+    importFromLegendKeeper(options) { return engine.bulkCopy("fromLk", options); },
+    /** Pull/push one journal entry straight away. */
+    syncEntry(entry) {
+      if (!engine.running) return this.syncNow();
+      if (!game.settings.get(MODULE_ID, "syncJournals")) return ui.notifications.warn("FoundryKeeper: journal sync is turned off in the settings.");
+      return engine.enqueue(`sync "${entry.name}"`, async () => {
+        if (!flag(entry, "resourceId")) return engine.journals.pushEntryCreate(entry);
+        const ctx = engine.journals.converterContext();
+        for (const p of entry.pages) if (flag(p, "documentId")) await engine.journals.syncPage(p, { ctx });
+      });
+    },
+  };
+}
+
+async function ready() {
+  engine.registerHooks();
+  game.socket.on(SOCKET, msg => {
+    if (msg?.type === "syncNow" && engine.running) engine.syncNow();
+  });
+  await engine.refresh();
+  if (game.user.isGM && !engine.isConfigured() && !game.user.getFlag(MODULE_ID, "welcomed")) {
+    ui.notifications.info("FoundryKeeper: open the LegendKeeper button in the Journal sidebar to connect your LegendKeeper project.");
+    await game.user.setFlag(MODULE_ID, "welcomed", true);
+  }
+}
+
+// Normal load: Foundry runs init/ready. When the script is injected into a running game (tests), run both now.
+if (globalThis.game?.ready) { init(); ui.journal?.render(); ready(); }
+else { Hooks.once("init", init); Hooks.once("ready", ready); }

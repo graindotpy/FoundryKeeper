@@ -1,0 +1,30 @@
+/* FoundryKeeper */
+.fk-sync-button { flex: 0 0 auto; }
+.fk-sync-button.fk-busy i { animation: fa-spin 1.2s linear infinite; }
+.fk-sync-button.fk-error { border-color: var(--color-level-error, #c33); }
+
+.foundrykeeper-config .window-content { gap: 0.5rem; }
+.foundrykeeper-config .fk-section { border-bottom: 1px solid var(--color-border-light-2, #8884); padding-bottom: 0.5rem; }
+.foundrykeeper-config h3 { margin: 0.25rem 0; }
+.foundrykeeper-config .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; margin: 0.2rem 0; }
+.foundrykeeper-config .fk-message { font-style: italic; }
+.foundrykeeper-config .fk-error { color: var(--color-level-error, #c33); }
+.foundrykeeper-config .fk-log { max-height: 12rem; overflow-y: auto; font-size: 12px; margin: 0; padding-left: 1.2rem; }
+.foundrykeeper-config .fk-log time { opacity: 0.6; margin-right: 0.3rem; }
+.foundrykeeper-config .form-footer { display: flex; gap: 0.5rem; }
+
+/* LegendKeeper content rendered in journals */
+.journal-entry-page .fk-lk-preserved, .editor-content .fk-lk-preserved {
+  border: 1px dashed var(--color-border-light-2, #8888); border-radius: 4px; padding: 0.25rem 0.5rem; margin: 0.5rem 0;
+}
+.fk-lk-preserved .fk-lk-preserved-label { font-size: 11px; opacity: 0.65; margin: 0 0 0.25rem; }
+.fk-lk-preserved .fk-lk-column { display: inline-block; vertical-align: top; min-width: 45%; margin-right: 1rem; }
+blockquote.fk-callout { border-left-width: 4px; padding: 0.25rem 0.75rem; }
+blockquote.fk-callout-info { border-left-color: #3b82f6; }
+blockquote.fk-callout-note { border-left-color: #8b5cf6; }
+blockquote.fk-callout-success { border-left-color: #22c55e; }
+blockquote.fk-callout-warning { border-left-color: #f59e0b; }
+blockquote.fk-callout-error { border-left-color: #ef4444; }
+a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Font Awesome 6 Pro"); font-weight: 900; margin-right: 0.2em; font-size: 0.85em; opacity: 0.7; }
+.foundrykeeper-config .form-fields input[type="url"], .foundrykeeper-config .form-fields input[type="password"] { flex: 1; }
+.foundrykeeper-config .fk-copy-buttons { display: flex; gap: 0.5rem; }
