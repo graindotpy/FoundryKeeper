@@ -145,10 +145,12 @@ async function statusAll() {
 
 /** Per-instance lock: one test at a time per instance; any number of instances in parallel. */
 function lock(name, holder) {
+  meta(name); // reports a missing instance before any locking
   const f = join(instDir(name), "test.lock");
   for (;;) {
     try { writeFileSync(f, `${holder} pid ${process.pid} ${new Date().toISOString()}\n`, { flag: "wx" }); break; }
-    catch {
+    catch (e) {
+      if (e.code !== "EEXIST") throw e; // only an existing lock is contention
       const text = readLock(f);
       if (text === null) continue; // released meanwhile: try again
       const pid = Number(/pid (\d+)/.exec(text)?.[1]);
@@ -269,7 +271,8 @@ async function run(name, which = "e2e", moduleDir) {
     const guard = join(HOME, "lk-runs.lock");
     for (let i = 0; ; i++) {
       try { writeFileSync(guard, String(process.pid), { flag: "wx" }); break; }
-      catch {
+      catch (e) {
+        if (e.code !== "EEXIST") throw e;
         const text = readLock(guard);
         if (text === null) continue; // released meanwhile: try again
         const holder = Number(text); // empty: its holder hasn't written its pid yet
