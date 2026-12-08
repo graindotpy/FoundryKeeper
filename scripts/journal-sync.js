@@ -4,6 +4,7 @@
  * Model
  *   LK resource            <-> Foundry JournalEntry (flags.foundrykeeper.resourceId)
  *   LK page document       <-> JournalEntryPage of type "text" (flags.foundrykeeper.documentId)
+ *   LK page document       <-  JournalEntryPage of type "image", "pdf" or "video" (one way; see media-pages.js)
  *   LK resource with children <-> also a Foundry Folder (flags.foundrykeeper.resourceId); its own
  *                              content (if any) is an entry inside that folder.
  *   Foundry folder           -> LK resource (blank) holding the folder's entries as children.
@@ -23,6 +24,7 @@ import {
   blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
 } from "./convert.js";
 import { newLkId, LKError } from "./lk-client.js";
+import { isMediaPage, mediaSignature, mediaPageBlocks } from "./media-pages.js";
 import { OrderSync } from "./order-sync.js";
 
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
@@ -170,10 +172,12 @@ export class JournalSync {
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
+      if (!this.syncable(page)) continue;
       const f = flags(page);
-      const html = page.text?.content ?? "";
+      const html = this.pageSource(page);
       // unchanged and nothing pending (an explicit copy retries pending images straight away)
-      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
+      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page))) continue;
+      if (isMediaPage(page)) { await this.pushPage(page, { ctx, pushOnly: true }); continue; } // one way: Foundry's file wins
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
       if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
@@ -202,6 +206,7 @@ export class JournalSync {
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent) || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
       await this.reconcileDocHidden(page, { fresh: true });
+      if (isMediaPage(page)) continue; // image/PDF/video pages only go Foundry -> LK
       const f = flags(page);
       const html = page.text?.content ?? "";
       if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
@@ -249,6 +254,17 @@ export class JournalSync {
   }
 
   pageDocs(r) { return (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type)); }
+
+  /** Does this Foundry page type sync to LK? Text pages both ways; image/PDF/video pages one way. */
+  syncable(page) {
+    if (page?.type === "text") return true;
+    return isMediaPage(page) && get(S.syncMediaPages) !== false;
+  }
+
+  /** What change detection hashes: the HTML of a text page, the file/caption signature of a media page. */
+  pageSource(page) {
+    return isMediaPage(page) ? mediaSignature(page) : (page.text?.content ?? "");
+  }
 
   /** Does this resource need a Foundry entry? Containers with only a blank document don't. */
   needsEntry(r, hasKids, folder) {
@@ -562,7 +578,7 @@ export class JournalSync {
       if (!this.inFoundryScope(e)) continue;
       if (!flag(e, "resourceId")) { await this.pushEntryCreate(e); continue; }
       for (const p of e.pages) {
-        if (p.type !== "text" || flag(p, "exclude")) continue;
+        if (!this.syncable(p) || flag(p, "exclude")) continue;
         if (!flag(p, "documentId")) await this.pushPageCreate(p);
       }
     }
@@ -590,9 +606,10 @@ export class JournalSync {
   // ------------------------------------------------------------ content
 
   async checkContent(budget, idx, ctx, skip = new Set()) {
-    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
+    // pages that don't sync (media pages with that setting off) must not take round-robin slots
+    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.syncable(p) && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
-    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(p.text?.content ?? "") !== flag(p, "hash") ||
+    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(this.pageSource(p)) !== flag(p, "hash") ||
       (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
@@ -604,8 +621,18 @@ export class JournalSync {
   async syncPage(page, { ctx } = {}) {
     const entry = page.parent;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
-    if (!rid || !did || page.type !== "text" || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
+    if (!rid || !did || !this.syncable(page) || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
+    if (isMediaPage(page)) {
+      // visibility first; content goes one way: push when the file, caption or name changed in
+      // Foundry (or a first upload or image retry is due); LK edits are not pulled
+      await this.reconcileDocHidden(page);
+      this.checked.set(did, Date.now());
+      const f = flags(page);
+      const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
+      if (f.initialPending || retryImages || hashString(this.pageSource(page)) !== f.hash) return this.pushPage(page, { ctx });
+      return;
+    }
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) {
@@ -628,7 +655,7 @@ export class JournalSync {
     // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
     // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
     const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
-    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
+    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx, page));
     const lkChanged = lk.version !== f.version;
     if (f.imagePending && !lkChanged && !retryImages && hashString(html) === f.hash) return;
     if (!foundryChanged && !lkChanged) {
@@ -641,8 +668,8 @@ export class JournalSync {
     return this.resolveConflict(page, lk, ctx);
   }
 
-  sameAsCache(html, cachedBlocks, ctx) {
-    if (!cachedBlocks) return false;
+  sameAsCache(html, cachedBlocks, ctx, page) {
+    if (!cachedBlocks || isMediaPage(page)) return false;
     const blocks = htmlToBlocks(html, { ...ctx, cache: indexBlocks(cachedBlocks) });
     return canonicalBlocks(blocks) === canonicalBlocks(cachedBlocks);
   }
@@ -650,7 +677,7 @@ export class JournalSync {
   async pullPage(page, { ctx, force = false, expectHtml, pushed = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
-    expectHtml ??= page.text?.content ?? "";
+    expectHtml ??= this.pageSource(page);
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; } // gone in LK: the structure pass decides
@@ -665,6 +692,7 @@ export class JournalSync {
    * pushed next; after a pull, nothing is recorded, so the next check sees both sides changed.
    */
   async applyLk(page, lk, ctx, { expectHtml, pushed = false } = {}) {
+    if (isMediaPage(page)) return this.recordMediaPush(page, lk, { expectSource: expectHtml, pushed });
     if (expectHtml !== undefined && (page.text?.content ?? "") !== expectHtml) {
       if (pushed) {
         await page.update({
@@ -711,7 +739,9 @@ export class JournalSync {
   /** Convert a page's HTML to LK blocks, uploading local images as LK assets. */
   async pageBlocks(page, ctx) {
     const f = flags(page);
-    const blocks = htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
+    const blocks = isMediaPage(page)
+      ? mediaPageBlocks(page, { absoluteUrl: src => { try { return new URL(src, window.location.href).href; } catch { return src; } } })
+      : htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
     const urls = collectImageUrls(blocks);
     const map = new Map();
     for (const u of urls) map.set(u, await this.E.assetUrl(u));
@@ -727,17 +757,20 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid) return this.pushEntryCreate(entry);
     if (!did) return this.pushPageCreate(page);
+    if (!this.syncable(page)) return;
     ctx ??= this.converterContext();
-    const html = page.text?.content ?? "";
+    const html = this.pageSource(page);
     const f = flags(page);
+    const media = isMediaPage(page);
     const blocks = await this.pageBlocks(page, ctx);
-    if (f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
+    if (!media && f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
       await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
     }
     let res;
     try {
-      res = await this.client.putBlocks(rid, did, blocks, lkVersion ?? f.version ?? undefined);
+      // media pages are one way: Foundry's file replaces whatever the LK document holds
+      res = await this.client.putBlocks(rid, did, blocks, media ? undefined : (lkVersion ?? f.version ?? undefined));
     } catch (err) {
       if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
         if (pushOnly) { this.E.warn(`"${entry.name} / ${page.name}" changed in LegendKeeper meanwhile; not copied`); return; }
@@ -750,6 +783,31 @@ export class JournalSync {
     const lk = res?.blocks ? res : await this.client.getBlocks(rid, did);
     await this.applyLk(page, lk, ctx, { expectHtml: html, pushed: true });
     this.E.log(`pushed "${entry.name}${entry.pages.size > 1 ? " / " + page.name : ""}" to LegendKeeper`);
+  }
+
+  /**
+   * After a media page was pushed (or its LK document read): record LK's version and blocks. The
+   * page's content is never replaced from LK. If the page changed while the push was in flight,
+   * the newer file goes next.
+   */
+  async recordMediaPush(page, lk, { expectSource, pushed = false } = {}) {
+    const update = { [`flags.${MODULE_ID}.version`]: lk.version, [`flags.${MODULE_ID}.blocks`]: lk.blocks };
+    if (pushed) {
+      update[`flags.${MODULE_ID}.hash`] = hashString(expectSource ?? this.pageSource(page));
+      update[`flags.${MODULE_ID}.initialPending`] = false;
+      update[`flags.${MODULE_ID}.-=initialSent`] = null;
+      // the image couldn't be uploaded, so LK got a placeholder: retry later, as for text pages
+      const lossy = !!this.lossy?.has(page.id);
+      update[`flags.${MODULE_ID}.imagePending`] = lossy;
+      if (lossy) {
+        update[`flags.${MODULE_ID}.imageTry`] = Date.now();
+        this.E.warn(`the image of "${page.parent.name} / ${page.name}" couldn't be uploaded; will retry`);
+      }
+    }
+    await page.update(update, syncOpt());
+    if (pushed && expectSource !== undefined && this.pageSource(page) !== expectSource) {
+      this.E.debounce(`page:${page.uuid}`, 500, `push "${page.parent.name} / ${page.name}"`, () => this.pushPage(page));
+    }
   }
 
   /**
@@ -821,12 +879,12 @@ export class JournalSync {
     const parentId = await this.parentResourceFor(entry);
     const id = flag(entry, "pendingId") ?? newLkId();
     if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
-    const pages = entry.pages.contents.filter(p => p.type === "text" && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
+    const pages = entry.pages.contents.filter(p => this.syncable(p) && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
     const first = pages.slice(0, 5);
     const documents = [];
     const snapshots = new Map();
     for (const p of first) {
-      snapshots.set(p.id, p.text?.content ?? "");
+      snapshots.set(p.id, this.pageSource(p));
       documents.push({ type: "page", name: p.name.slice(0, 500) || "Main", blocks: await this.pageBlocks(p, ctx) });
     }
     const r = await this.createResourceIdempotent({
@@ -925,7 +983,7 @@ export class JournalSync {
 
   async pushPageCreate(page) {
     const entry = page.parent;
-    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
+    if (!this.syncable(page) || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId");
     if (!rid) return this.pushEntryCreate(entry);
     const ctx = this.converterContext();
@@ -942,7 +1000,7 @@ export class JournalSync {
       docId = d.id;
     }
     // initialPending: the LK document exists but our first upload hasn't been confirmed yet
-    const html = page.text?.content ?? "";
+    const html = this.pageSource(page);
     const blocks = await this.pageBlocks(page, ctx);
     // initialSent: what LK may hold if only we touched it (the new empty document, or our upload)
     await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true,

@@ -33,6 +33,7 @@ Foundry (GM's browser)                                    LegendKeeper
 | Page with child pages | A folder (holding the children) plus, if it has content, an entry of the same name inside it |
 | Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
 | Hidden document | Page with no player access (follows later hide/un-hide too) |
+| Page document (one way, from Foundry) | Image, PDF or video page of that entry (see below) |
 | Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
 | Map pin linked to a page | Map note linked to that page's entry |
 | Order of sibling pages (`rank`) | `sort` of the entries, and separately the subfolders, in a folder (both ways; a page's own content entry sorts first in its folder) |
@@ -46,6 +47,16 @@ LegendKeeper stores pages as typed blocks; Foundry stores HTML. Headings, paragr
 Blocks HTML can't hold faithfully (infoboxes, meters, key-value lists, collections, embedded maps, column layouts, embeds, text fields) are shown read-only in Foundry in a dashed box and kept unchanged when the Foundry page is edited. Edit those in LegendKeeper.
 
 Every block written to Foundry carries its LegendKeeper block id (`data-lk-id`), and Foundry's editor keeps it, so editing in Foundry updates blocks in place rather than replacing the page.
+
+### Image, PDF and video pages
+
+These pages go to LegendKeeper one way, each as its own tab of the entry's page, so handouts made in Foundry exist in LegendKeeper too:
+
+- **Image page**: the image is uploaded to LegendKeeper as an asset and shown as an image block, with the caption below it.
+- **PDF page**: a link to the PDF as your Foundry server serves it. LegendKeeper's API only stores images, so the file itself stays in Foundry, and the link only opens for someone who can reach your Foundry server.
+- **Video page**: a YouTube player when the video is on YouTube, otherwise a link like a PDF.
+
+Changing the file, caption or name in Foundry updates the LegendKeeper tab. Edits made to that tab in LegendKeeper are not brought back, and the next Foundry change replaces them. Turn this off with the "Send image and PDF pages to LegendKeeper" setting.
 
 ### Conflicts
 
@@ -94,7 +105,7 @@ Switching the world to a different LegendKeeper project unlinks everything first
 ## Limits
 
 - LegendKeeper allows 300 API requests a minute per key (120 writes). The module paces itself under that. A large first import (hundreds of pages) takes a few minutes.
-- Only `text` journal pages sync. Image, PDF and video pages stay in Foundry.
+- Only `text` journal pages sync both ways. Image, PDF and video pages go to LegendKeeper only, and PDFs and non-YouTube videos as links to Foundry.
 - Foundry always lists subfolders before entries, so page order is kept per kind: entries follow the LegendKeeper order of the entries and folders the order of the folders. Reordering in Foundry moves the page just after its previous entry (or folder) in LegendKeeper. A Foundry folder set to sort alphabetically still shows A–Z; set it to manual to see the LegendKeeper order (folders the sync creates start manual). The order of journal pages within one entry (LegendKeeper document tabs) isn't synced.
 
 ## Development
@@ -112,6 +123,7 @@ Code map:
 - `scripts/lk-client.js`: LegendKeeper API client (pacing, retries, relay for PATCH, image upload)
 - `scripts/convert.js`: LegendKeeper blocks ↔ Foundry HTML
 - `scripts/journal-sync.js`: journal structure and content sync
+- `scripts/media-pages.js`: image, PDF and video pages → LegendKeeper blocks
 - `scripts/map-sync.js`: scenes → maps, pins ↔ notes
 - `scripts/geometry.js`: map coordinates
 - `scripts/engine.js`: leader election, queue, polling, hooks
