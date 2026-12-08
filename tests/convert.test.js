@@ -129,6 +129,22 @@ test("secrets inside task items stay secret", () => {
   assert.equal(b[1].children[0].content[0].text, "GM-only answer");
 });
 
+test("task items keep extra paragraphs and nested content", () => {
+  const b = htmlToBlocks(`<ul class="fk-tasks"><li><p>\u2610 Investigate</p><p>Supporting details</p><ul><li><p>sub</p></li></ul></li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["taskList", "bulletList"]);
+  assert.deepEqual(b[0].children[0].content, [{ text: "Investigate" }, { break: true }, { text: "Supporting details" }]);
+});
+
+test("removing an HTML-expressible property isn't undone by the cache", () => {
+  const blocks = [{ id: "p1", kind: "paragraph", align: "center", background: "#112233", content: [{ text: "x" }] },
+    { id: "t", kind: "table", children: [{ id: "r", kind: "tableRow", children: [{ id: "c", kind: "tableCell", colspan: 2, children: [{ id: "cp", kind: "paragraph", content: [{ text: "y" }] }] }] }] }];
+  const html = blocksToHtml(blocks, ctx).replace(' style="text-align: center"', "").replace(' colspan="2"', "");
+  const back = htmlToBlocks(html, { ...ctx, cache: indexBlocks(blocks) });
+  assert.equal(back[0].align, undefined);
+  assert.equal(back[0].background, "#112233", "non-HTML properties still kept");
+  assert.equal(back[1].children[0].children[0].colspan, undefined);
+});
+
 test("normaliseRuns merges and strips like LK", () => {
   assert.deepEqual(normaliseRuns([{ text: " a" }, { text: "b" }, { text: "", bold: true }, { text: "c ", code: true, bold: true }]),
     [{ text: "ab" }, { text: "c", code: true }]);

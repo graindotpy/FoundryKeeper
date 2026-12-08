@@ -279,6 +279,12 @@ function parseBlockChildren(el, c) {
   return out;
 }
 
+/**
+ * Properties the HTML form expresses itself: when the HTML no longer carries one (e.g. alignment
+ * reset to left, a cell un-merged), it was removed on purpose and must not come back from the cache.
+ */
+const HTML_KEYS = new Set(["align", "level", "start", "header", "colspan", "rowspan", "language", "alt", "title", "url", "tone", "checked", "text"]);
+
 function withId(el, b, c) {
   const id = el.getAttribute?.("data-lk-id");
   if (id && !c.used.has(id)) {
@@ -288,7 +294,7 @@ function withId(el, b, c) {
     if (old && old.kind === b.kind) {
       // keep properties HTML can't express (background, layout, width, tone colour, ...)
       for (const [k, v] of Object.entries(old)) {
-        if (k === "content" || k === "children" || k === "version" || k in b) continue;
+        if (k === "content" || k === "children" || k === "version" || k in b || HTML_KEYS.has(k)) continue;
         b[k] = v;
       }
     }
@@ -405,8 +411,17 @@ function parseList(el, c) {
     (items.length > 0 && items.every(li => /^\s*[☐☑☒]/.test(li.textContent ?? "")));
   if (isTask && el.tagName === "UL") {
     const children = items.map(li => {
-      const p = Array.from(li.children).find(x => x.tagName === "P") ?? li;
-      let runs = normaliseRuns(inlineRuns(p, {}, c, true));
+      // LK task items hold one line of runs: later paragraphs join it as new lines; anything else
+      // (nested lists, secrets, tables...) is lifted out after the task list rather than dropped
+      const blocks = parseBlockChildren(li, c);
+      let runs = [];
+      blocks.forEach((b, i) => {
+        if (b.kind === "paragraph" || b.kind === "heading") {
+          if (runs.length) runs.push({ break: true });
+          runs.push(...(b.content ?? []));
+        } else (c.hoisted ?? c.lateSecrets).push(b);
+      });
+      runs = normaliseRuns(runs);
       let checked = false;
       if (runs.length && "text" in runs[0]) {
         const m = /^\s*([☐☑☒])\s?/.exec(runs[0].text);
