@@ -168,6 +168,8 @@ export class LKClient {
   createResourceFromTemplate(params, idempotencyKey) {
     return this.post(this.p("/resources/from-template"), params, idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {});
   }
+  /** Reorder among siblings: `{ after }` or `{ before }` a sibling id (the parent stays). */
+  reorderResource(id, anchor) { return this.post(this.p(`/resources/${id}/move`), anchor); }
   deleteResource(id, cascade = false) { return this.del(this.p(`/resources/${id}`), { query: cascade ? { cascade: "true" } : undefined }); }
 
   // ---- documents

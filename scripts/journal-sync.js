@@ -23,6 +23,7 @@ import {
   blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
 } from "./convert.js";
 import { newLkId, LKError } from "./lk-client.js";
+import { OrderSync } from "./order-sync.js";
 
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
 const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
@@ -35,6 +36,7 @@ export class JournalSync {
     /** @type {Map<string, number>} documentId -> last content check time */
     this.checked = new Map();
     this.resources = new Map();
+    this.order = new OrderSync(this);
   }
 
   get client() { return this.E.client; }
@@ -133,12 +135,22 @@ export class JournalSync {
     // 3. Foundry-side changes made while no sync leader was online
     await this.pushOfflineChanges(scope, initial);
 
+    // 3b. order of pages within folders
+    await this.order.reconcile(scope);
+
     // 4. content: pages created this cycle get their content, then round-robin version checks
     const idx = this.index();
     const ctx = this.converterContext(idx);
     for (const page of created) await this.pullPage(page, { ctx, force: true });
     await this.checkContent(contentBudget, idx, ctx, new Set(created.map(p => p.id)));
     await this.E.saveState();
+  }
+
+  /** Order pass on its own, with a fresh resource list (after a reorder in Foundry). */
+  async syncOrder({ mode = "sync" } = {}) {
+    const all = await this.client.listAllResources();
+    this.resources = new Map(all.map(r => [r.id, r]));
+    await this.order.reconcile(this.computeScope(all), { mode });
   }
 
   // ------------------------------------------------------------ one-off bulk copies
@@ -150,6 +162,8 @@ export class JournalSync {
     const scope = this.computeScope(all);
     this.E.state.known ??= {};
     await this.pushOfflineChanges(scope, true, { deletions: false });
+    // Foundry's order of pages within folders, including the pages just created
+    await this.syncOrder({ mode: "push" });
     // push-only: linked pages edited in Foundry go to LK unless LK changed too (then they're left
     // for ongoing sync's conflict policy); nothing is pulled into Foundry
     const idx = this.index();
@@ -181,7 +195,7 @@ export class JournalSync {
     // re-import pages that were deleted in Foundry earlier rather than treating them as deletions
     for (const rid of scope.inScope.keys()) delete this.E.state.known[rid];
     this.E.pullOnly = true;
-    try { await this.applyStructure(scope); }
+    try { await this.applyStructure(scope); await this.order.reconcile(scope, { mode: "pull" }); }
     finally { this.E.pullOnly = false; }
     const idx = this.index();
     const ctx = this.converterContext(idx);
@@ -282,8 +296,8 @@ export class JournalSync {
       const depth = parentFolder ? parentFolder.depth : 0;
       if (hasKids && !folder && depth < FOLDER_MAX_DEPTH()) {
         folder = await Folder.create({
-          name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null,
-          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+          name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null, sorting: "m",
+          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, lkRank: r.rank ?? "" } },
         }, syncOpt());
         idx.folders.set(r.id, folder);
         this.E.log(`created folder "${r.name}"`);
@@ -297,7 +311,7 @@ export class JournalSync {
         if (!entry) {
           entry = await JournalEntry.create({
             name: r.name, folder: entryFolder?.id ?? null, ownership: ownershipFor(r),
-            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden } },
+            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden, lkRank: r.rank ?? "" } },
           }, syncOpt());
           idx.entries.set(r.id, entry);
           this.E.log(`imported "${r.name}" from LegendKeeper`);
@@ -387,8 +401,9 @@ export class JournalSync {
       } else {
         // moved in Foundry while we were away
         try {
-          await this.client.moveResource(r.id, lkParent);
+          const moved = await this.client.moveResource(r.id, lkParent);
           update[`flags.${MODULE_ID}.parentId`] = lkParent;
+          if (moved?.rank) update[`flags.${MODULE_ID}.lkRank`] = moved.rank; // the order sync places it
         } catch (err) { this.E.warn(`could not move "${doc.name}" in LegendKeeper`, err); }
       }
     }
@@ -876,7 +891,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
       [`flags.${MODULE_ID}.-=templateId`]: null,
     }, syncOpt());
-    this.E.state.known[r.id] = 1;
+    (this.E.state.known ??= {})[r.id] = 1;
     // the template's documents become pages, filled from LK
     // create every page first, so mentions between the copied documents resolve to their pages
     const knownDocs = (this.E.state.knownDocs ??= {});
@@ -892,6 +907,7 @@ export class JournalSync {
       knownDocs[d.id] = 1;
       created.push(page);
     }
+    await this.E.saveState();
     const ctx = this.converterContext();
     for (const page of created) await this.pullPage(page, { ctx, force: true });
     // pages the GM already added before the sync ran (rare) are pushed as extra documents
@@ -978,8 +994,9 @@ export class JournalSync {
     }
     const parent = await this.parentResourceFor(doc);
     if (parent !== undefined && parent !== (flag(doc, "parentId") ?? null) && parent !== rid) {
-      await this.client.moveResource(rid, parent);
+      const moved = await this.client.moveResource(rid, parent);
       update[`flags.${MODULE_ID}.parentId`] = parent;
+      if (moved?.rank) update[`flags.${MODULE_ID}.lkRank`] = moved.rank; // the order sync places it
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
     if (sentName !== null && doc.name !== sentName) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));
