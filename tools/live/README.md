@@ -40,6 +40,14 @@ node tools/live/fk-live.mjs stop fk1
 node tools/live/fk-live.mjs down                      # when finished: stop idle instances and the relay
 ```
 
+Servers only run while they're needed:
+
+- `run`, `reset` and `sessions` start the instance they need and, when they finish (or fail), stop every
+  idle instance and the relay. `KEEP_UP=1` leaves them running.
+- As a backstop, every server and the relay stop themselves after 10 minutes with no test lock held
+  (`FK_IDLE_MINUTES`), so one left behind by a killed run or a bare `start` doesn't linger.
+- `down` stops every idle instance and the relay by hand.
+
 Each thread takes a free instance (or inits a new one) and points it at its own worktree with
 `--module`. `FK_HOLDER=<thread name>` labels the lock. Set `HEADED=1` to watch the browser; `ONLY` and
 `KEEP` pass through to the e2e. `reset` deletes only that instance's own test data: in its private world

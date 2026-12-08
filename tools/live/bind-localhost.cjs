@@ -11,3 +11,17 @@ net.Server.prototype.listen = function (...args) {
   if (args[0] && typeof args[0] === "object" && "port" in args[0]) args[0] = { ...args[0], host: "127.0.0.1" };
   return listen.apply(this, args);
 };
+
+// Idle shutdown: with FK_IDLE_LOCKS (lock files, separated by the platform's path delimiter) set, the
+// process exits once none of them has existed for FK_IDLE_MINUTES (default 10). So a server left behind
+// by a killed or forgotten run stops on its own instead of using the PC in the background.
+if (process.env.FK_IDLE_LOCKS) {
+  const fs = require("node:fs"), path = require("node:path");
+  const locks = process.env.FK_IDLE_LOCKS.split(path.delimiter).filter(Boolean);
+  const idleMs = Number(process.env.FK_IDLE_MINUTES ?? 10) * 60_000;
+  let lastBusy = Date.now();
+  setInterval(() => {
+    if (locks.some(f => fs.existsSync(f))) lastBusy = Date.now();
+    else if (Date.now() - lastBusy >= idleMs) { console.log(`no test for ${idleMs / 60_000} min: shutting down`); process.exit(0); }
+  }, 30_000).unref();
+}

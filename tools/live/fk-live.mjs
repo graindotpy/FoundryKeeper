@@ -25,7 +25,7 @@ import { spawn, execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, delimiter } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -101,7 +101,8 @@ async function start(name) {
   if (await status(m)) return m;
   const log = openSync(join(d, "Logs/server.log"), "a");
   const child = spawn(process.execPath, ["-r", join(HERE, "bind-localhost.cjs"), join(HOME, "foundry-app/main.js"),
-    `--dataPath=${d}`, `--port=${m.port}`, "--noupnp", `--world=${WORLD}`], { detached: true, stdio: ["ignore", log, log], windowsHide: true });
+    `--dataPath=${d}`, `--port=${m.port}`, "--noupnp", `--world=${WORLD}`], { detached: true, stdio: ["ignore", log, log], windowsHide: true,
+    env: { ...process.env, FK_IDLE_LOCKS: join(d, "test.lock") } }); // stops itself after 10 min without a test
   child.unref();
   writeFileSync(join(d, "server.pid"), String(child.pid));
   for (let i = 0; i < 120; i++) {
@@ -160,6 +161,17 @@ function lock(name, holder) {
   }
   const release = () => rmSync(f, { force: true });
   process.on("exit", release); process.on("SIGINT", () => process.exit(130));
+  return release;
+}
+
+/**
+ * After a command: stop every idle instance and, once nothing is running, the relay, so test servers
+ * never sit in the background. KEEP_UP=1 leaves them running (e.g. to look at a failure in a browser).
+ */
+function cleanUp(release) {
+  release?.();
+  if (process.env.KEEP_UP) return console.log("KEEP_UP set: left running (stop with fk-live down)");
+  down();
 }
 
 async function browser() {
@@ -248,7 +260,8 @@ async function relay() {
   const origins = Array.from({ length: 98 }, (_, i) => `http://127.0.0.1:${BASE_PORT + 1 + i}`).join(",");
   const log = openSync(join(HOME, "relay.log"), "a");
   const child = spawn(process.execPath, ["-r", join(HERE, "bind-localhost.cjs"), join(CHECKOUT, "relay/server.mjs")], { detached: true, windowsHide: true,
-    stdio: ["ignore", log, log], env: { ...process.env, PORT: String(RELAY_PORT), ALLOWED_ORIGINS: origins } });
+    stdio: ["ignore", log, log], env: { ...process.env, PORT: String(RELAY_PORT), ALLOWED_ORIGINS: origins,
+      FK_IDLE_LOCKS: readdirSync(join(HOME, "instances")).map(n => join(HOME, "instances", n, "test.lock")).join(delimiter) } });
   child.unref(); writeFileSync(join(HOME, "relay.pid"), String(child.pid));
   for (let i = 0; i < 20 && !(await up()); i++) await sleep(250);
   return base;
@@ -257,7 +270,8 @@ async function relay() {
 async function run(name, which = "e2e", moduleDir) {
   const tests = { e2e: "tests/e2e/e2e.mjs", calendar: "tests/e2e/calendar-e2e.mjs" };
   if (!tests[which]) die(`test: ${Object.keys(tests).join(" | ")}`);
-  lock(name, `${which} (${process.env.FK_HOLDER ?? "unnamed"})`);
+  const release = lock(name, `${which} (${process.env.FK_HOLDER ?? "unnamed"})`);
+  process.on("exit", () => cleanUp(release)); // also when the run dies part-way
   if (moduleDir) { // point this instance at another checkout (e.g. a worktree of the branch under test)
     link(moduleDir, join(instDir(name), "Data/modules/foundrykeeper"));
     writeFileSync(join(instDir(name), "instance.json"), JSON.stringify({ ...meta(name), module: resolve(moduleDir) }, null, 1));
@@ -319,8 +333,8 @@ switch (cmd) {
   case "stop": stop(name); break;
   case "down": down(); break;
   case "status": await statusAll(); break;
-  case "reset": lock(name, "reset"); await reset(name); break;
+  case "reset": { const release = lock(name, "reset"); process.on("exit", () => cleanUp(release)); await reset(name); break; }
   case "run": await run(name, rest[0], mod); break;
-  case "sessions": await sessions(name, Number(rest[0] ?? 4)); break;
+  case "sessions": process.on("exit", () => cleanUp()); await sessions(name, Number(rest[0] ?? 4)); break;
   default: console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0]);
 }
