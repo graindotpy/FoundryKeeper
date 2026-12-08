@@ -227,25 +227,33 @@ export class SyncEngine {
     const current = get(S.projectId);
     const linkedTo = this.state.projectId ?? null;
     if (linkedTo === current) return;
-    if (!linkedTo && SyncEngine.countLinks() > 0) {
-      // no record of the project (e.g. the state setting was reset): adopt the links if they
-      // belong to the configured project rather than unlinking and re-uploading everything
-      const sample = [...game.journal, ...game.scenes].map(d => d.flags?.[MODULE_ID]?.resourceId).find(Boolean);
-      if (sample) {
-        try { await this.client.getResource(sample); this.state.projectId = current; await this.saveState(); return; }
+    // Unlink only on an explicit, confirmed switch: a project is recorded, it differs from the
+    // configured one, and none of a sample of existing links resolves in the configured project.
+    // Anything else (no record, or links that still resolve) adopts the links; stale ones are then
+    // handled by the normal deletion rules, one by one.
+    let reset = false;
+    if (linkedTo && SyncEngine.countLinks() > 0) {
+      const sample = [...game.journal, ...game.scenes, ...game.folders]
+        .map(d => d.flags?.[MODULE_ID]?.resourceId).filter(Boolean).slice(0, 5);
+      reset = true;
+      for (const rid of sample) {
+        try { await this.client.getResource(rid); reset = false; break; }
         catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
       }
     }
-    if (linkedTo || SyncEngine.countLinks() > 0) {
+    if (reset) {
       const n = await SyncEngine.resetLinks();
       this.log(`switched LegendKeeper project: unlinked ${n} document(s) from the previous project`);
       await set(S.mapsParentId, "");
+      this.state = { projectId: current };
+    } else {
+      this.state.projectId = current;
     }
-    this.state = { projectId: current };
     this.journals.docCache?.clear();
     this._savedState = null;
     await this.saveState();
   }
+
 
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
     "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap"];
@@ -392,7 +400,7 @@ export class SyncEngine {
       const relevant = "name" in changes || foundry.utils.hasProperty(changes, "background.src") ||
         foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`);
       if (relevant) this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
-      if ("active" in changes && changes.active && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
+      if ("active" in changes && changes.active && !M.sceneOff(scene)) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
     });
     Hooks.on("deleteScene", (scene, options) => {
       if (!guard(options) || !get(S.syncScenes)) return;
@@ -432,7 +440,7 @@ export class SyncEngine {
     // A viewed scene's pins are checked straight away.
     Hooks.on("canvasReady", (canvas) => {
       const scene = canvas.scene;
-      if (this.running && scene && flag(scene, "mapImage") && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
+      if (this.running && scene && flag(scene, "mapImage") && !M.sceneOff(scene)) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
     });
 
     Hooks.on("userConnected", () => this.refresh());

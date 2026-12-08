@@ -27,6 +27,7 @@ import { newLkId, LKError } from "./lk-client.js";
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
 const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
 const ARCHIVE_FOLDER = "LegendKeeper (deleted)";
+const IMAGE_RETRY_MS = 15 * 60 * 1000;
 
 export class JournalSync {
   constructor(engine) {
@@ -306,6 +307,8 @@ export class JournalSync {
             if (p.parent?.id !== entry.id) continue; // moved between entries: leave it
             if (d.name && d.name !== flag(p, "name") && d.name !== p.name) {
               await p.update({ name: d.name, [`flags.${MODULE_ID}.name`]: d.name }, syncOpt());
+            } else if (d.name === flag(p, "name") && p.name !== flag(p, "name") && !this.E.pullOnly && this.inFoundryScope(entry)) {
+              await this.pushPageMeta(p); // renamed in Foundry while no sync leader was online
             }
             knownDocs[d.id] = 1;
             continue;
@@ -536,7 +539,8 @@ export class JournalSync {
   async checkContent(budget, idx, ctx, skip = new Set()) {
     const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
-    const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash"));
+    const dirty = pages.filter(p => hashString(p.text?.content ?? "") !== flag(p, "hash") ||
+      (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
     for (const p of dirty) await this.syncPage(p, { ctx });
@@ -560,7 +564,8 @@ export class JournalSync {
     this.checked.set(did, Date.now());
     const f = flags(page);
     const html = page.text?.content ?? "";
-    const foundryChanged = hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx);
+    const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
+    const foundryChanged = retryImages || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
     const lkChanged = lk.version !== f.version;
     if (!foundryChanged && !lkChanged) {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
@@ -608,12 +613,26 @@ export class JournalSync {
       this.E.log(`"${page.parent.name} / ${page.name}" was edited in Foundry meanwhile; kept the Foundry text`);
       return;
     }
+    if (pushed && this.lossy?.has(page.id)) {
+      // Some images couldn't be uploaded, so LK got placeholders: record the push but keep the
+      // Foundry text (with its images); the upload is retried later (imagePending).
+      await page.update({
+        [`flags.${MODULE_ID}.version`]: lk.version,
+        [`flags.${MODULE_ID}.blocks`]: lk.blocks,
+        [`flags.${MODULE_ID}.hash`]: hashString(expectHtml ?? page.text?.content ?? ""),
+        [`flags.${MODULE_ID}.imagePending`]: true,
+        [`flags.${MODULE_ID}.imageTry`]: Date.now(),
+      }, syncOpt());
+      this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
+      return;
+    }
     const html = blocksToHtml(lk.blocks, ctx);
     await page.update({
       "text.content": html,
       [`flags.${MODULE_ID}.version`]: lk.version,
       [`flags.${MODULE_ID}.blocks`]: lk.blocks,
       [`flags.${MODULE_ID}.hash`]: hashString(html),
+      [`flags.${MODULE_ID}.imagePending`]: false,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -628,6 +647,9 @@ export class JournalSync {
     const urls = collectImageUrls(blocks);
     const map = new Map();
     for (const u of urls) map.set(u, await this.E.assetUrl(u));
+    // an image that couldn't be uploaded becomes a placeholder in LK only; see applyLk
+    this.lossy ??= new Set();
+    if ([...map.values()].some(v => !v)) this.lossy.add(page.id); else this.lossy.delete(page.id);
     return mapImageUrls(blocks, u => map.get(u) ?? null);
   }
 
@@ -641,7 +663,7 @@ export class JournalSync {
     const html = page.text?.content ?? "";
     const f = flags(page);
     const blocks = await this.pageBlocks(page, ctx);
-    if (f.blocks && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
+    if (f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
       await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
     }

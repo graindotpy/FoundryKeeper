@@ -480,7 +480,9 @@ function textToRuns(text, marks, c) {
       if (marks.highlight) run.highlight = marks.highlight;
       runs.push(run);
     } else {
-      runs.push({ ...marks, text: label || m[0] });
+      // keep links we can't express in LK (actors, items, unsynced entries) as the enricher text,
+      // so a round trip never turns them into plain labels
+      runs.push({ ...marks, text: m[0] });
     }
     last = m.index + m[0].length;
   }

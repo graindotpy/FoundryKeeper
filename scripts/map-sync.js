@@ -36,8 +36,17 @@ export class MapSync {
   }
   get client() { return this.E.client; }
 
+  /** Excluded by the user, or outside the configured scene folder. */
+  sceneOff(scene) {
+    if (flag(scene, "exclude")) return true;
+    const root = get(S.sceneFolderId);
+    if (!root) return false;
+    const f = scene.folder;
+    return !f || (f.id !== root && !f.ancestors.some(a => a.id === root));
+  }
+
   isSyncable(scene) {
-    if (flag(scene, "exclude")) return false;
+    if (this.sceneOff(scene)) return false;
     if (scene.id.startsWith("NUEDEFAULTSCENE")) return false;
     const src = scene.background?.src;
     return !!src && !VIDEO.test(src);
@@ -170,7 +179,7 @@ export class MapSync {
           const src = await this.E.saveToWorld(blob, `${slug(r.name)}-${d.id}.${ext}`);
           const name = mapDocs.length > 1 ? `${r.name} – ${d.name}` : r.name;
           const scene = await Scene.create({
-            name, width: mi.width, height: mi.height, padding: 0,
+            name, width: mi.width, height: mi.height, padding: 0, folder: get(S.sceneFolderId) || null,
             background: { src },
             journal: idx.entries.get(r.id)?.id ?? null,
             flags: { [MODULE_ID]: {
@@ -206,7 +215,7 @@ export class MapSync {
   }
 
   linkedScenes() {
-    return game.scenes.filter(s => flag(s, "resourceId") && flag(s, "documentId") && flag(s, "mapImage") && !flag(s, "exclude"));
+    return game.scenes.filter(s => flag(s, "resourceId") && flag(s, "documentId") && flag(s, "mapImage") && !this.sceneOff(s));
   }
 
   /** Check pins on the scenes people are looking at every cycle, the others a few at a time. */
@@ -257,7 +266,7 @@ export class MapSync {
   }
 
   async syncPins(scene) {
-    if (flag(scene, "exclude")) return;
+    if (this.sceneOff(scene)) return;
     const { resourceId, documentId } = flags(scene);
     const img = flag(scene, "mapImage");
     let features;
@@ -339,7 +348,7 @@ export class MapSync {
   }
 
   async pushNoteCreate(note, scene = note.parent) {
-    if (!get(S.pushNotes) || flag(note, "featureId") || flag(note, "exclude") || flag(scene, "exclude")) return;
+    if (!get(S.pushNotes) || flag(note, "featureId") || flag(note, "exclude") || this.sceneOff(scene)) return;
     if (!flag(scene, "resourceId") || !flag(scene, "mapImage")) return;
     // the linked entry may still be on its way to LK
     if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
@@ -351,7 +360,7 @@ export class MapSync {
 
   async pushNoteUpdate(note) {
     const scene = note.parent;
-    if (flag(scene, "exclude") || flag(note, "exclude")) return;
+    if (this.sceneOff(scene) || flag(note, "exclude")) return;
     const fid = flag(note, "featureId");
     if (!fid) return this.pushNoteCreate(note, scene);
     if (!get(S.pushNotes)) return;
@@ -399,7 +408,7 @@ export class MapSync {
 
   async pushNoteDelete(noteData, scene) {
     const fid = noteData?.flags?.[MODULE_ID]?.featureId;
-    if (!fid || !get(S.pushNotes) || !flag(scene, "resourceId") || flag(scene, "exclude") || noteData?.flags?.[MODULE_ID]?.exclude) return;
+    if (!fid || !get(S.pushNotes) || !flag(scene, "resourceId") || this.sceneOff(scene) || noteData?.flags?.[MODULE_ID]?.exclude) return;
     try { await this.client.deleteFeature(flag(scene, "resourceId"), flag(scene, "documentId"), fid); }
     catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
   }

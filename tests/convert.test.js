@@ -93,7 +93,7 @@ test("Foundry-authored HTML converts sensibly", () => {
   assert.deepEqual(b[1].content, [{ text: "The " }, { text: "Prancing", bold: true }, { text: " " }, { text: "Pony", italic: true },
     { text: " & co." }, { break: true }, { text: "Line two" }]);
   assert.deepEqual(b[2].content[1], { mention: { resourceId: "synced01", documentId: "doc00001", text: "Bob's page" } });
-  assert.equal(b[2].content[2].text, " and Goblin");
+  assert.equal(b[2].content[2].text, " and @UUID[Actor.xyz]{Goblin}", "unresolvable links are kept verbatim");
   assert.equal(b[3].children[1].children[1].kind, "bulletList");
   assert.equal(b[5].url, "worlds/test/map.webp");
   assert.equal(b[6].content[0].text, "loose text");
