@@ -6,6 +6,8 @@ A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](http
 - **Scenes become LegendKeeper maps (one way).** Each scene with an image background gets a LegendKeeper map with that image. Renaming the scene or changing its background updates the map. Nothing on the LegendKeeper map changes the scene, except pins:
 - **Pins become map notes.** A pin on a scene's LegendKeeper map appears on the scene as a map note, linked to the synced journal entry for the page the pin points at. Notes you add on the scene go back to LegendKeeper as pins, and moving either moves the other.
 
+- **Calendar (optional).** Link a LegendKeeper timeline and its calendar (built-in or your own) becomes Foundry's world calendar, so the in-game date is the same in both. A "Current date" event on that timeline follows Foundry's world time, and dragging it in LegendKeeper changes the date in Foundry.
+
 - **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
 
 ## How it works
@@ -68,6 +70,18 @@ From the console: `game.foundrykeeper.importToLegendKeeper()` and `game.foundryk
 
 Switching the world to a different LegendKeeper project unlinks everything first (after a confirmation); nothing is deleted on either side, and the next sync links the world to the new project as on a first sync.
 
+### Calendar
+
+Configure Settings → FoundryKeeper → **Link calendar** (or `game.foundrykeeper.calendar.configure()`). Pick a LegendKeeper timeline, or create one on any LegendKeeper calendar, and click Link.
+
+- The timeline's calendar becomes the world calendar for every user: months, festival days, leap days, weekdays, eras and LegendKeeper's date formats. With dnd5e, its calendar HUD (Configure Settings → dnd5e → Calendar) and "Set date" dialog use it, and its date display can be set to "LegendKeeper date".
+- Foundry world time and LegendKeeper timeline dates are the same number: world time in seconds is the timeline date in minutes × 60.
+- The sync keeps a **Current date** event on the timeline. Advancing time in Foundry (dnd5e HUD, combat rounds, macros) moves it; moving it in LegendKeeper sets Foundry's time at the next check. If both changed since the last check, Foundry's date wins. Without a relay the event is re-created instead of moved.
+- When you first link, an existing "Current date" event on that timeline sets Foundry's date. Otherwise one is created at Foundry's current date: drag it to where your campaign is, or use **Set the date** in the same window.
+- Changing the timeline's calendar in LegendKeeper (or editing a custom calendar) updates Foundry at the next check. Unlinking puts the game system's calendar back; nothing is deleted.
+
+For macros and other modules, `game.foundrykeeper.calendar` has `now()`, `format(minutes, detail)`, `date(minutes)`, `setDate({ year, monthOrdinal, day, hour, minute })`, `toLegendKeeperMinutes(worldTime)`, `fromLegendKeeperMinutes(minutes)`, `calendarId` and `timeline`. The hook `foundrykeeper.calendarChanged` fires when the calendar changes.
+
 ### Settings (Configure Settings → FoundryKeeper)
 
 - Check LegendKeeper every N seconds (default 30)
@@ -96,11 +110,13 @@ Switching the world to a different LegendKeeper project unlinks everything first
 
 ```
 npm install
-npm test                  # converter + coordinate unit tests (node:test, linkedom)
+npm test                  # converter, coordinate and calendar unit tests (node:test, linkedom)
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
 `tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (36 checks: imports, pushes, edits, renames, folders, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+
+`tests/e2e/calendar-lk-check.mjs` checks the calendar arithmetic against LegendKeeper's own date resolution (scratch project only), and `tests/e2e/calendar-e2e.mjs` tests calendar sync in a live world.
 
 Code map:
 
@@ -108,6 +124,8 @@ Code map:
 - `scripts/convert.js`: LegendKeeper blocks ↔ Foundry HTML
 - `scripts/journal-sync.js`: journal structure and content sync
 - `scripts/map-sync.js`: scenes → maps, pins ↔ notes
+- `scripts/lk-calendar.js`: LegendKeeper calendar arithmetic (minutes ↔ dates, formats)
+- `scripts/calendar-sync.js`, `scripts/calendar-ui.js`: world calendar, Current date sync, `game.foundrykeeper.calendar`, the calendar window
 - `scripts/geometry.js`: map coordinates
 - `scripts/engine.js`: leader election, queue, polling, hooks
 - `scripts/ui.js`: settings window, sidebar button, header and context menu entries
