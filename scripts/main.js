@@ -5,6 +5,8 @@
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { registerActorLinks } from "./actor-link.js";
+import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
@@ -17,9 +19,15 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerActorLinks();
+  registerSearchButton();
+  // keybindings can only be registered during init
+  if (!game.ready) registerSearchKeybinding();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
+    /** Open the LegendKeeper search window, optionally with a query already run. */
+    search(query) { return LegendKeeperSearch.open(query); },
     /** Run a full sync now (on whichever GM client is the sync leader). */
     syncNow() {
       if (engine.running) return engine.syncNow();

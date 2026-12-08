@@ -12,6 +12,7 @@
       "syncScenes": { "Name": "Create LegendKeeper maps from scenes", "Hint": "Each scene with an image background gets a LegendKeeper map (one way: Foundry to LegendKeeper)." },
       "syncPins": { "Name": "Add LegendKeeper pins to scenes", "Hint": "Pins on a scene's LegendKeeper map appear as map notes, linked to the synced journal entry." },
       "pushNotes": { "Name": "Add Foundry map notes to LegendKeeper", "Hint": "Map notes placed on a synced scene become pins on its LegendKeeper map, and moving either moves the other." },
+      "syncOrder": { "Name": "Sync page order", "Hint": "Keep the order of pages within folders the same in Foundry and LegendKeeper. Foundry lists subfolders before entries, so each keeps the LegendKeeper order of its own kind. A folder set to sort alphabetically still shows A–Z." },
       "lkDeleteAction": {
         "Name": "When a page is deleted in LegendKeeper",
         "Hint": "What happens to its Foundry journal entry.",

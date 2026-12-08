@@ -168,6 +168,12 @@ export class SyncEngine {
     this.debounces.set(key, setTimeout(() => { this.debounces.delete(key); this.enqueue(label, fn); }, ms));
   }
 
+  /** A drag in the journal sidebar re-sorts several documents at once: one order pass for the lot. */
+  orderChanged() {
+    if (!get(S.syncJournals) || !get(S.syncOrder)) return;
+    this.debounce("order", 2000, "page order", () => this.journals.syncOrder());
+  }
+
   async cycle({ initial = false } = {}) {
     await this.ensureProject();
     if (get(S.syncJournals)) await this.journals.reconcile({ initial, contentBudget: initial ? 1e9 : 15 });
@@ -268,7 +274,7 @@ export class SyncEngine {
 
 
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
-    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked"];
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked", "lkRank", "fSort"];
 
   static countLinks() {
     const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
@@ -364,6 +370,7 @@ export class SyncEngine {
       if ("name" in changes || "folder" in changes || foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`)) {
         this.enqueue(`update "${doc.name}"`, () => J.pushMeta(doc));
       }
+      if ("sort" in changes || "folder" in changes) this.orderChanged();
     });
     Hooks.on("deleteJournalEntry", (doc, options) => {
       if (!guard(options) || !get(S.syncJournals)) return;
@@ -397,6 +404,7 @@ export class SyncEngine {
     Hooks.on("updateFolder", (folder, changes, options) => {
       if (!guard(options) || folder.type !== "JournalEntry" || !get(S.syncJournals)) return;
       if ("name" in changes || "folder" in changes) this.enqueue(`update folder "${folder.name}"`, () => J.pushMeta(folder));
+      if ("sort" in changes || "folder" in changes) this.orderChanged();
     });
     Hooks.on("deleteFolder", (folder, options) => {
       if (!guard(options) || folder.type !== "JournalEntry" || !get(S.syncJournals)) return;
