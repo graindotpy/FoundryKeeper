@@ -1,6 +1,6 @@
 {
   "id": "foundrykeeper",
-  "title": "FoundryKeeper",
+  "title": "[Grainserver] FoundryKeeper",
   "description": "Two-way sync between Foundry VTT journals and LegendKeeper, Foundry scenes to LegendKeeper maps, and LegendKeeper map pins to Foundry map notes.",
   "version": "0.1.0",
   "authors": [{ "name": "graindotpy" }],
