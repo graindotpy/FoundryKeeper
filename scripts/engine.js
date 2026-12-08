@@ -248,7 +248,7 @@ export class SyncEngine {
   }
 
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
-    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden"];
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap"];
 
   static countLinks() {
     const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
@@ -392,7 +392,7 @@ export class SyncEngine {
       const relevant = "name" in changes || foundry.utils.hasProperty(changes, "background.src") ||
         foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`);
       if (relevant) this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
-      if ("active" in changes && changes.active) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
+      if ("active" in changes && changes.active && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));
     });
     Hooks.on("deleteScene", (scene, options) => {
       if (!guard(options) || !get(S.syncScenes)) return;
@@ -432,7 +432,7 @@ export class SyncEngine {
     // A viewed scene's pins are checked straight away.
     Hooks.on("canvasReady", (canvas) => {
       const scene = canvas.scene;
-      if (this.running && scene && flag(scene, "mapImage")) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
+      if (this.running && scene && flag(scene, "mapImage") && !flag(scene, "exclude")) this.enqueue(`pins for "${scene.name}"`, () => M.syncPins(scene));
     });
 
     Hooks.on("userConnected", () => this.refresh());

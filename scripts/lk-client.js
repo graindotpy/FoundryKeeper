@@ -75,6 +75,9 @@ export class LKClient {
       const q = Object.entries(query).filter(([, v]) => v !== undefined && v !== null);
       if (q.length) url += "?" + q.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
     }
+    // a network failure may hide a write that went through: only retry those for idempotent requests
+    const idempotent = method === "GET" || method === "PUT" || method === "DELETE" ||
+      Object.keys(headers).some(h => h.toLowerCase() === "idempotency-key");
     for (let attempt = 0; ; attempt++) {
       await this._slot(isWrite);
       this.stats.requests++;
@@ -92,7 +95,7 @@ export class LKClient {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (err) {
-        if (attempt < retries) { this.stats.retries++; await sleep(1000 * 2 ** attempt); continue; }
+        if (attempt < retries && idempotent) { this.stats.retries++; await sleep(1000 * 2 ** attempt); continue; }
         throw err;
       }
       if (res.status === 429 || res.status >= 500) {
@@ -104,7 +107,12 @@ export class LKClient {
         }
       }
       if (raw) return res;
-      const text = await res.text();
+      let text;
+      try { text = await res.text(); } // the timeout also covers a stalled body
+      catch (err) {
+        if (attempt < retries && idempotent) { this.stats.retries++; await sleep(1000 * 2 ** attempt); continue; }
+        throw err;
+      }
       let json = null;
       try { json = text ? JSON.parse(text) : null; } catch { json = { message: text }; }
       if (!res.ok) throw new LKError(res.status, json, method, path);
