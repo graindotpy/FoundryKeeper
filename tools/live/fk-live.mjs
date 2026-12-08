@@ -45,6 +45,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const instDir = name => { if (!/^[a-z0-9-]{1,20}$/.test(name ?? "")) die("instance name: lower-case letters, digits, dashes"); return join(HOME, "instances", name); };
 const meta = name => { const f = join(instDir(name), "instance.json"); if (!existsSync(f)) die(`no instance "${name}": run init first`); return JSON.parse(readFileSync(f, "utf8")); };
 const url = m => `http://127.0.0.1:${m.port}`;
+/** A lock file's text, or null if it went away between a failed create and this read. */
+const readLock = f => { try { return readFileSync(f, "utf8"); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const status = async m => { try { return await (await fetch(`${url(m)}/api/status`, { signal: AbortSignal.timeout(2000) })).json(); } catch { return null; } };
 // each instance may use its own scratch LK project and key (own hourly budget); default: Claude Testing
@@ -124,7 +126,7 @@ function down() {
   const dir = join(HOME, "instances"); let busy = 0;
   for (const n of existsSync(dir) ? readdirSync(dir) : []) {
     const lockFile = join(dir, n, "test.lock");
-    const holder = existsSync(lockFile) ? Number(/pid (\d+)/.exec(readFileSync(lockFile, "utf8"))?.[1]) : 0;
+    const holder = Number(/pid (\d+)/.exec(readLock(lockFile) ?? "")?.[1]);
     if (holder && !alive(holder)) rmSync(lockFile, { force: true }); // left by a run that was killed
     if (existsSync(lockFile)) { busy++; console.log(`${n} in use, left running`); } else stop(n);
   }
@@ -147,9 +149,11 @@ function lock(name, holder) {
   for (;;) {
     try { writeFileSync(f, `${holder} pid ${process.pid} ${new Date().toISOString()}\n`, { flag: "wx" }); break; }
     catch {
-      const pid = Number(/pid (\d+)/.exec(readFileSync(f, "utf8"))?.[1]);
+      const text = readLock(f);
+      if (text === null) continue; // released meanwhile: try again
+      const pid = Number(/pid (\d+)/.exec(text)?.[1]);
       if (pid && !alive(pid)) { rmSync(f, { force: true }); continue; }
-      die(`instance ${name} is in use: ${readFileSync(f, "utf8").trim()}`);
+      die(`instance ${name} is in use: ${text.trim()}`);
     }
   }
   const release = () => rmSync(f, { force: true });
@@ -266,8 +270,10 @@ async function run(name, which = "e2e", moduleDir) {
     for (let i = 0; ; i++) {
       try { writeFileSync(guard, String(process.pid), { flag: "wx" }); break; }
       catch {
-        const holder = Number(readFileSync(guard, "utf8"));
-        if (!holder || !alive(holder) || i >= 100) rmSync(guard, { force: true }); // left by a dead process
+        const text = readLock(guard);
+        if (text === null) continue; // released meanwhile: try again
+        const holder = Number(text); // empty: its holder hasn't written its pid yet
+        if ((holder && !alive(holder)) || i >= 100) rmSync(guard, { force: true }); // left by a dead process
         else await sleep(100);
       }
     }
