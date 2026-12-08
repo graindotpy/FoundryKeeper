@@ -91,7 +91,8 @@ export class MapSync {
       documentId = r.documents.find(d => d.type === "map" || d.type === "blank")?.id;
       await scene.update({
         [`flags.${MODULE_ID}.resourceId`]: resourceId, [`flags.${MODULE_ID}.documentId`]: documentId,
-        [`flags.${MODULE_ID}.name`]: scene.name, [`flags.${MODULE_ID}.bgSrc`]: null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+        // the name LK actually has (a rename made during the request stays pending)
+        [`flags.${MODULE_ID}.name`]: r.name, [`flags.${MODULE_ID}.bgSrc`]: null, [`flags.${MODULE_ID}.-=pendingId`]: null,
       }, syncOpt());
       this.E.log(`created LegendKeeper map "${scene.name}"`);
       this.rememberScene(scene);

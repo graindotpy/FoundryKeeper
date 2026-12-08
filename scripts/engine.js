@@ -190,8 +190,8 @@ export class SyncEngine {
   async saveState() {
     const json = JSON.stringify(this.state);
     if (json === this._savedState) return;
-    this._savedState = json;
     await set(S.state, foundry.utils.deepClone(this.state));
+    this._savedState = json; // only once the write succeeded, so a failed save is retried
   }
 
   // ------------------------------------------------------------ images
