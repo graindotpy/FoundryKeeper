@@ -261,9 +261,22 @@ async function run(name, which = "e2e", moduleDir) {
   const before = await lkBudget(m), need = Number(process.env.FK_LK_MIN ?? 2500);
   if (before.known && before.remaining < need) die(`LK key has ${before.remaining} of its hourly requests left (need ${need}); it resets at ${before.reset.toLocaleTimeString()}`);
   if (which === "e2e") { // the hourly balance is usually hidden behind the per-minute window: count our own runs too
-    const { f, n } = recentRuns(m);
+    // count and reserve under one lock, so runs starting together can't both take the last slot
+    const guard = join(HOME, "lk-runs.lock");
+    for (let i = 0; ; i++) {
+      try { writeFileSync(guard, String(process.pid), { flag: "wx" }); break; }
+      catch {
+        const holder = Number(readFileSync(guard, "utf8"));
+        if (!holder || !alive(holder) || i >= 100) rmSync(guard, { force: true }); // left by a dead process
+        else await sleep(100);
+      }
+    }
+    let n;
+    try {
+      const r = recentRuns(m); n = r.n;
+      if (n < RUNS_PER_HOUR) writeFileSync(r.f, `${new Date().toISOString()}\t${keyId(m)}\t${name}\n`, { flag: "a" });
+    } finally { rmSync(guard, { force: true }); }
     if (n >= RUNS_PER_HOUR) die(`${n} full e2e run(s) already started on this LK key in the last hour (limit ${RUNS_PER_HOUR}, FK_LK_RUNS_PER_HOUR)`);
-    writeFileSync(f, `${new Date().toISOString()}\t${keyId(m)}\t${name}\n`, { flag: "a" });
   }
   await start(name); await reset(name);
   const r = spawnSync(process.execPath, [join(m.module, tests[which])], { stdio: "inherit", env: { ...process.env,
