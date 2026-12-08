@@ -4,6 +4,7 @@
  * Model
  *   LK resource            <-> Foundry JournalEntry (flags.foundrykeeper.resourceId)
  *   LK page document       <-> JournalEntryPage of type "text" (flags.foundrykeeper.documentId)
+ *   LK page document       <-  JournalEntryPage of type "image", "pdf" or "video" (one way; see media-pages.js)
  *   LK resource with children <-> also a Foundry Folder (flags.foundrykeeper.resourceId); its own
  *                              content (if any) is an entry inside that folder.
  *   Foundry folder           -> LK resource (blank) holding the folder's entries as children.
@@ -23,6 +24,8 @@ import {
   blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
 } from "./convert.js";
 import { newLkId, LKError } from "./lk-client.js";
+import { isMediaPage, mediaSignature, mediaPageBlocks } from "./media-pages.js";
+import { OrderSync } from "./order-sync.js";
 
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
 const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
@@ -35,6 +38,7 @@ export class JournalSync {
     /** @type {Map<string, number>} documentId -> last content check time */
     this.checked = new Map();
     this.resources = new Map();
+    this.order = new OrderSync(this);
   }
 
   get client() { return this.E.client; }
@@ -133,12 +137,22 @@ export class JournalSync {
     // 3. Foundry-side changes made while no sync leader was online
     await this.pushOfflineChanges(scope, initial);
 
+    // 3b. order of pages within folders
+    await this.order.reconcile(scope);
+
     // 4. content: pages created this cycle get their content, then round-robin version checks
     const idx = this.index();
     const ctx = this.converterContext(idx);
     for (const page of created) await this.pullPage(page, { ctx, force: true });
     await this.checkContent(contentBudget, idx, ctx, new Set(created.map(p => p.id)));
     await this.E.saveState();
+  }
+
+  /** Order pass on its own, with a fresh resource list (after a reorder in Foundry). */
+  async syncOrder({ mode = "sync" } = {}) {
+    const all = await this.client.listAllResources();
+    this.resources = new Map(all.map(r => [r.id, r]));
+    await this.order.reconcile(this.computeScope(all), { mode });
   }
 
   // ------------------------------------------------------------ one-off bulk copies
@@ -150,15 +164,20 @@ export class JournalSync {
     const scope = this.computeScope(all);
     this.E.state.known ??= {};
     await this.pushOfflineChanges(scope, true, { deletions: false });
+    // Foundry's order of pages within folders, including the pages just created
+    await this.syncOrder({ mode: "push" });
     // push-only: linked pages edited in Foundry go to LK unless LK changed too (then they're left
     // for ongoing sync's conflict policy); nothing is pulled into Foundry
     const idx = this.index();
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent)) continue;
+      if (!this.syncable(page)) continue;
       const f = flags(page);
-      const html = page.text?.content ?? "";
-      if (!f.initialPending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx))) continue;
+      const html = this.pageSource(page);
+      // unchanged and nothing pending (an explicit copy retries pending images straight away)
+      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page))) continue;
+      if (isMediaPage(page)) { await this.pushPage(page, { ctx, pushOnly: true }); continue; } // one way: Foundry's file wins
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
       if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
@@ -180,13 +199,14 @@ export class JournalSync {
     // re-import pages that were deleted in Foundry earlier rather than treating them as deletions
     for (const rid of scope.inScope.keys()) delete this.E.state.known[rid];
     this.E.pullOnly = true;
-    try { await this.applyStructure(scope); }
+    try { await this.applyStructure(scope); await this.order.reconcile(scope, { mode: "pull" }); }
     finally { this.E.pullOnly = false; }
     const idx = this.index();
     const ctx = this.converterContext(idx);
     for (const page of idx.pages.values()) {
       if (flag(page, "exclude") || !this.inFoundryScope(page.parent) || !scope.inScope.has(flag(page.parent, "resourceId"))) continue;
-      await this.reconcileDocHidden(page);
+      await this.reconcileDocHidden(page, { fresh: true });
+      if (isMediaPage(page)) continue; // image/PDF/video pages only go Foundry -> LK
       const f = flags(page);
       const html = page.text?.content ?? "";
       if (f.initialPending) continue; // our first upload is unfinished: ongoing sync completes it
@@ -235,6 +255,17 @@ export class JournalSync {
 
   pageDocs(r) { return (r.documents ?? []).filter(d => PAGE_DOC_TYPES.has(d.type)); }
 
+  /** Does this Foundry page type sync to LK? Text pages both ways; image/PDF/video pages one way. */
+  syncable(page) {
+    if (page?.type === "text") return true;
+    return isMediaPage(page) && get(S.syncMediaPages) !== false;
+  }
+
+  /** What change detection hashes: the HTML of a text page, the file/caption signature of a media page. */
+  pageSource(page) {
+    return isMediaPage(page) ? mediaSignature(page) : (page.text?.content ?? "");
+  }
+
   /** Does this resource need a Foundry entry? Containers with only a blank document don't. */
   needsEntry(r, hasKids, folder) {
     if ((r.documents ?? []).some(d => d.type === "page")) return true;
@@ -265,7 +296,9 @@ export class JournalSync {
       for (let p = r.parentId; p && scope.inScope.has(p); p = scope.inScope.get(p).parentId) {
         const f = idx.folders.get(p); if (f) { parentFolder = f; break; }
       }
-      // the destination folder (or one above it) is excluded: don't import new descendants into it
+      // the destination folder (or one above it, including the sync root) is excluded: don't import
+      // new descendants into it
+      if (syncRoot && [syncRoot, ...syncRoot.ancestors].some(f => flag(f, "exclude"))) return;
       if (parentFolder && parentFolder.id !== syncRoot?.id && !this.inFoundryScope(parentFolder)) return;
       // previously known but now missing in Foundry: deleted in Foundry while offline -> handled in pushOfflineChanges
       const wasKnown = !!known[r.id];
@@ -279,8 +312,8 @@ export class JournalSync {
       const depth = parentFolder ? parentFolder.depth : 0;
       if (hasKids && !folder && depth < FOLDER_MAX_DEPTH()) {
         folder = await Folder.create({
-          name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null,
-          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null } },
+          name: r.name, type: "JournalEntry", folder: parentFolder?.id ?? null, sorting: "m",
+          flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, lkRank: r.rank ?? "" } },
         }, syncOpt());
         idx.folders.set(r.id, folder);
         this.E.log(`created folder "${r.name}"`);
@@ -294,7 +327,7 @@ export class JournalSync {
         if (!entry) {
           entry = await JournalEntry.create({
             name: r.name, folder: entryFolder?.id ?? null, ownership: ownershipFor(r),
-            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden } },
+            flags: { [MODULE_ID]: { resourceId: r.id, name: r.name, parentId: r.parentId ?? null, hidden: !!r.isHidden, lkRank: r.rank ?? "" } },
           }, syncOpt());
           idx.entries.set(r.id, entry);
           this.E.log(`imported "${r.name}" from LegendKeeper`);
@@ -384,8 +417,9 @@ export class JournalSync {
       } else {
         // moved in Foundry while we were away
         try {
-          await this.client.moveResource(r.id, lkParent);
+          const moved = await this.client.moveResource(r.id, lkParent);
           update[`flags.${MODULE_ID}.parentId`] = lkParent;
+          if (moved?.rank) update[`flags.${MODULE_ID}.lkRank`] = moved.rank; // the order sync places it
         } catch (err) { this.E.warn(`could not move "${doc.name}" in LegendKeeper`, err); }
       }
     }
@@ -399,12 +433,12 @@ export class JournalSync {
    * -> the page gets no player access; visible again -> the page inherits the entry's access.
    * LK only reports this on the full resource, which is fetched at most once a minute per resource.
    */
-  async reconcileDocHidden(page) {
+  async reconcileDocHidden(page, { fresh = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     this.docCache ??= new Map();
     let c = this.docCache.get(rid);
-    if (!c || Date.now() - c.t > 60000) {
+    if (fresh || !c || Date.now() - c.t > 60000) {
       try { const res = await this.client.getResource(rid); c = { t: Date.now(), docs: res.documents ?? [], isHidden: !!res.isHidden }; }
       catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
       this.docCache.set(rid, c);
@@ -502,7 +536,7 @@ export class JournalSync {
   async unlinkPages(entry) {
     const ups = entry.pages.filter(p => flag(p, "documentId")).map(p => ({
       _id: p.id, [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.-=version`]: null,
-      [`flags.${MODULE_ID}.-=initialPending`]: null,
+      [`flags.${MODULE_ID}.-=initialPending`]: null, [`flags.${MODULE_ID}.-=initialSent`]: null,
     }));
     for (const u of ups) delete this.E.state.knownDocs?.[entry.pages.get(u._id).flags[MODULE_ID].documentId];
     if (ups.length) await entry.updateEmbeddedDocuments("JournalEntryPage", ups, syncOpt());
@@ -544,7 +578,7 @@ export class JournalSync {
       if (!this.inFoundryScope(e)) continue;
       if (!flag(e, "resourceId")) { await this.pushEntryCreate(e); continue; }
       for (const p of e.pages) {
-        if (p.type !== "text" || flag(p, "exclude")) continue;
+        if (!this.syncable(p) || flag(p, "exclude")) continue;
         if (!flag(p, "documentId")) await this.pushPageCreate(p);
       }
     }
@@ -572,9 +606,10 @@ export class JournalSync {
   // ------------------------------------------------------------ content
 
   async checkContent(budget, idx, ctx, skip = new Set()) {
-    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.inFoundryScope(p.parent));
+    // pages that don't sync (media pages with that setting off) must not take round-robin slots
+    const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.syncable(p) && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
-    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(p.text?.content ?? "") !== flag(p, "hash") ||
+    const dirty = pages.filter(p => flag(p, "initialPending") || hashString(this.pageSource(p)) !== flag(p, "hash") ||
       (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
@@ -586,10 +621,18 @@ export class JournalSync {
   async syncPage(page, { ctx } = {}) {
     const entry = page.parent;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
-    if (!rid || !did || page.type !== "text" || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
+    if (!rid || !did || !this.syncable(page) || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     ctx ??= this.converterContext();
-    // visibility first, so newly hidden text is never shown to players
-    await this.reconcileDocHidden(page);
+    if (isMediaPage(page)) {
+      // visibility first; content goes one way: push when the file, caption or name changed in
+      // Foundry (or a first upload or image retry is due); LK edits are not pulled
+      await this.reconcileDocHidden(page);
+      this.checked.set(did, Date.now());
+      const f = flags(page);
+      const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
+      if (f.initialPending || retryImages || hashString(this.pageSource(page)) !== f.hash) return this.pushPage(page, { ctx });
+      return;
+    }
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) {
@@ -597,17 +640,22 @@ export class JournalSync {
       throw err;
     }
     this.checked.set(did, Date.now());
+    // visibility before any content moves; a new LK version is checked against fresh visibility
+    // (read after the blocks), so newly hidden text is never shown to players
+    await this.reconcileDocHidden(page, { fresh: lk.version !== flag(page, "version") });
     const f = flags(page);
     const html = page.text?.content ?? "";
     if (f.initialPending) {
-      // the first upload never completed: finish it (LK holds only what we created) rather than
-      // treating LK's empty/initial document as a competing edit
-      return this.pushPage(page, { ctx, lkVersion: lk.version });
+      // The first upload never completed. If LK still holds only what we created (empty, or the
+      // content we sent), finish it; if someone edited it meanwhile, that's a real conflict.
+      const untouched = (f.initialSent ?? [hashString(canonicalBlocks([]))]).includes(hashString(canonicalBlocks(lk.blocks)));
+      if (untouched) return this.pushPage(page, { ctx, lkVersion: lk.version });
+      return this.resolveConflict(page, lk, ctx);
     }
     // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
     // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
     const retryImages = !!f.imagePending && Date.now() - (f.imageTry ?? 0) > IMAGE_RETRY_MS;
-    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx));
+    const foundryChanged = !!f.imagePending || (hashString(html) !== f.hash && !this.sameAsCache(html, f.blocks, ctx, page));
     const lkChanged = lk.version !== f.version;
     if (f.imagePending && !lkChanged && !retryImages && hashString(html) === f.hash) return;
     if (!foundryChanged && !lkChanged) {
@@ -620,8 +668,8 @@ export class JournalSync {
     return this.resolveConflict(page, lk, ctx);
   }
 
-  sameAsCache(html, cachedBlocks, ctx) {
-    if (!cachedBlocks) return false;
+  sameAsCache(html, cachedBlocks, ctx, page) {
+    if (!cachedBlocks || isMediaPage(page)) return false;
     const blocks = htmlToBlocks(html, { ...ctx, cache: indexBlocks(cachedBlocks) });
     return canonicalBlocks(blocks) === canonicalBlocks(cachedBlocks);
   }
@@ -629,7 +677,7 @@ export class JournalSync {
   async pullPage(page, { ctx, force = false, expectHtml, pushed = false } = {}) {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
-    expectHtml ??= page.text?.content ?? "";
+    expectHtml ??= this.pageSource(page);
     let lk;
     try { lk = await this.client.getBlocks(rid, did); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; } // gone in LK: the structure pass decides
@@ -644,6 +692,7 @@ export class JournalSync {
    * pushed next; after a pull, nothing is recorded, so the next check sees both sides changed.
    */
   async applyLk(page, lk, ctx, { expectHtml, pushed = false } = {}) {
+    if (isMediaPage(page)) return this.recordMediaPush(page, lk, { expectSource: expectHtml, pushed });
     if (expectHtml !== undefined && (page.text?.content ?? "") !== expectHtml) {
       if (pushed) {
         await page.update({
@@ -666,6 +715,7 @@ export class JournalSync {
         [`flags.${MODULE_ID}.imagePending`]: true,
         [`flags.${MODULE_ID}.imageTry`]: Date.now(),
         [`flags.${MODULE_ID}.initialPending`]: false,
+        [`flags.${MODULE_ID}.-=initialSent`]: null,
       }, syncOpt());
       this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
       return;
@@ -678,6 +728,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.hash`]: hashString(html),
       [`flags.${MODULE_ID}.imagePending`]: false,
       [`flags.${MODULE_ID}.initialPending`]: false,
+      [`flags.${MODULE_ID}.-=initialSent`]: null,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -688,7 +739,9 @@ export class JournalSync {
   /** Convert a page's HTML to LK blocks, uploading local images as LK assets. */
   async pageBlocks(page, ctx) {
     const f = flags(page);
-    const blocks = htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
+    const blocks = isMediaPage(page)
+      ? mediaPageBlocks(page, { absoluteUrl: src => { try { return new URL(src, window.location.href).href; } catch { return src; } } })
+      : htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
     const urls = collectImageUrls(blocks);
     const map = new Map();
     for (const u of urls) map.set(u, await this.E.assetUrl(u));
@@ -704,17 +757,20 @@ export class JournalSync {
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
     if (!rid) return this.pushEntryCreate(entry);
     if (!did) return this.pushPageCreate(page);
+    if (!this.syncable(page)) return;
     ctx ??= this.converterContext();
-    const html = page.text?.content ?? "";
+    const html = this.pageSource(page);
     const f = flags(page);
+    const media = isMediaPage(page);
     const blocks = await this.pageBlocks(page, ctx);
-    if (f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
+    if (!media && f.blocks && !this.lossy?.has(page.id) && canonicalBlocks(blocks) === canonicalBlocks(f.blocks)) {
       await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       return;
     }
     let res;
     try {
-      res = await this.client.putBlocks(rid, did, blocks, lkVersion ?? f.version ?? undefined);
+      // media pages are one way: Foundry's file replaces whatever the LK document holds
+      res = await this.client.putBlocks(rid, did, blocks, media ? undefined : (lkVersion ?? f.version ?? undefined));
     } catch (err) {
       if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
         if (pushOnly) { this.E.warn(`"${entry.name} / ${page.name}" changed in LegendKeeper meanwhile; not copied`); return; }
@@ -729,24 +785,57 @@ export class JournalSync {
     this.E.log(`pushed "${entry.name}${entry.pages.size > 1 ? " / " + page.name : ""}" to LegendKeeper`);
   }
 
+  /**
+   * After a media page was pushed (or its LK document read): record LK's version and blocks. The
+   * page's content is never replaced from LK. If the page changed while the push was in flight,
+   * the newer file goes next.
+   */
+  async recordMediaPush(page, lk, { expectSource, pushed = false } = {}) {
+    const update = { [`flags.${MODULE_ID}.version`]: lk.version, [`flags.${MODULE_ID}.blocks`]: lk.blocks };
+    if (pushed) {
+      update[`flags.${MODULE_ID}.hash`] = hashString(expectSource ?? this.pageSource(page));
+      update[`flags.${MODULE_ID}.initialPending`] = false;
+      update[`flags.${MODULE_ID}.-=initialSent`] = null;
+      // the image couldn't be uploaded, so LK got a placeholder: retry later, as for text pages
+      const lossy = !!this.lossy?.has(page.id);
+      update[`flags.${MODULE_ID}.imagePending`] = lossy;
+      if (lossy) {
+        update[`flags.${MODULE_ID}.imageTry`] = Date.now();
+        this.E.warn(`the image of "${page.parent.name} / ${page.name}" couldn't be uploaded; will retry`);
+      }
+    }
+    await page.update(update, syncOpt());
+    if (pushed && expectSource !== undefined && this.pageSource(page) !== expectSource) {
+      this.E.debounce(`page:${page.uuid}`, 500, `push "${page.parent.name} / ${page.name}"`, () => this.pushPage(page));
+    }
+  }
+
+  /**
+   * Both sides changed a page. The winner (`conflictPolicy`) becomes the synced text; the other
+   * version is kept as an extra GM-only page excluded from sync, flagged `conflict` so the status
+   * panel can list it and offer "keep this one".
+   */
   async resolveConflict(page, lk, ctx) {
     const policy = get(S.conflictPolicy);
     const entry = page.parent;
     this.E.warn(`"${entry.name} / ${page.name}" changed in both Foundry and LegendKeeper; ${policy === "lk" ? "LegendKeeper" : "Foundry"} wins`);
+    const keepCopy = (source, content) => entry.createEmbeddedDocuments("JournalEntryPage", [{
+      name: `${page.name} (${source === "foundry" ? "Foundry" : "LegendKeeper"} copy ${new Date().toLocaleString()})`, type: "text",
+      text: { content, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+      // a backup for the GM to review: never visible to players, whatever the entry allows
+      ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE }, // no player grants copied over
+      sort: page.sort + 1,
+      flags: { [MODULE_ID]: { exclude: true, conflict: { pageId: page.id, source, at: Date.now() } } },
+    }], syncOpt());
     if (policy === "foundry") {
+      // keep LegendKeeper's text as the copy, then push the Foundry text over it
+      await keepCopy("lk", blocksToHtml(lk.blocks, ctx));
       await page.update({ [`flags.${MODULE_ID}.version`]: lk.version, [`flags.${MODULE_ID}.blocks`]: lk.blocks }, syncOpt());
       return this.pushPage(page, { ctx, lkVersion: lk.version });
     }
-    // keep the Foundry text as an excluded copy, then take LK's version
-    const stamp = new Date().toLocaleString();
+    // keep the Foundry text as the copy, then take LK's version
     const mine = page.text?.content ?? "";
-    await entry.createEmbeddedDocuments("JournalEntryPage", [{
-      name: `${page.name} (Foundry copy ${stamp})`, type: "text",
-      text: { content: mine, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
-      // a backup for the GM to review: never visible to players, whatever the entry allows
-      ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE }, // no player grants copied over
-      flags: { [MODULE_ID]: { exclude: true } },
-    }], syncOpt());
+    await keepCopy("foundry", mine);
     await this.applyLk(page, lk, ctx, { expectHtml: mine });
   }
 
@@ -785,16 +874,17 @@ export class JournalSync {
 
   async pushEntryCreate(entry) {
     if (flag(entry, "resourceId") || !this.inFoundryScope(entry)) return;
+    if (flag(entry, "templateId")) return this.pushEntryFromTemplate(entry);
     const ctx = this.converterContext();
     const parentId = await this.parentResourceFor(entry);
     const id = flag(entry, "pendingId") ?? newLkId();
     if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
-    const pages = entry.pages.contents.filter(p => p.type === "text" && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
+    const pages = entry.pages.contents.filter(p => this.syncable(p) && !flag(p, "exclude")).sort((a, b) => a.sort - b.sort);
     const first = pages.slice(0, 5);
     const documents = [];
     const snapshots = new Map();
     for (const p of first) {
-      snapshots.set(p.id, p.text?.content ?? "");
+      snapshots.set(p.id, this.pageSource(p));
       documents.push({ type: "page", name: p.name.slice(0, 500) || "Main", blocks: await this.pageBlocks(p, ctx) });
     }
     const r = await this.createResourceIdempotent({
@@ -813,7 +903,8 @@ export class JournalSync {
     const n = Math.min(first.length, docs.length);
     const links = [];
     for (let i = 0; i < n; i++) {
-      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true });
+      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true,
+        [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks(documents[i].blocks))] });
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
     }
     if (links.length) await entry.updateEmbeddedDocuments("JournalEntryPage", links, syncOpt());
@@ -830,9 +921,69 @@ export class JournalSync {
     this.E.log(`created LegendKeeper page "${entry.name}"`);
   }
 
+  /**
+   * A new entry the GM made from an LK template (flags.foundrykeeper.templateId, set in the create
+   * dialog): LK copies the template into a new page, then its documents become this entry's pages.
+   */
+  async pushEntryFromTemplate(entry) {
+    const templateId = flag(entry, "templateId");
+    // from-template can't create a hidden page, so hiding it takes a PATCH (relay). Without one, a
+    // GM who hides new pages gets a plain hidden page rather than a template copy players can see.
+    if (get(S.createHidden) && !this.E.canPatch("hiding pages made from LegendKeeper templates")) {
+      this.E.warn(`"${entry.name}": made a blank hidden page instead of using the template (needs the relay)`);
+      await entry.update({ [`flags.${MODULE_ID}.-=templateId`]: null }, syncOpt());
+      return this.pushEntryCreate(entry);
+    }
+    const parentId = await this.parentResourceFor(entry);
+    const id = flag(entry, "pendingId") ?? newLkId();
+    if (!flag(entry, "pendingId")) await entry.update({ [`flags.${MODULE_ID}.pendingId`]: id }, syncOpt());
+    let r;
+    try {
+      r = await this.client.createResourceFromTemplate({ templateId, id, name: entry.name.slice(0, 500) || "Untitled", ...(parentId ? { parentId } : {}) }, `fk-${id}`);
+    } catch (err) {
+      if (err instanceof LKError && err.code === "DUPLICATE_ID") r = await this.client.getResource(id);
+      else if (err instanceof LKError && (err.status === 404 || err.status === 400)) {
+        // the template is gone (or no longer a template): fall back to a plain page
+        this.E.warn(`LegendKeeper template for "${entry.name}" not found; creating a blank page instead`, err);
+        await entry.update({ [`flags.${MODULE_ID}.-=templateId`]: null }, syncOpt());
+        return this.pushEntryCreate(entry);
+      } else throw err;
+    }
+    if (get(S.createHidden) && !r.isHidden) {
+      await this.client.updateResource(r.id, { isHidden: true });
+    }
+    await entry.update({
+      [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
+      [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+      [`flags.${MODULE_ID}.-=templateId`]: null,
+    }, syncOpt());
+    (this.E.state.known ??= {})[r.id] = 1;
+    // the template's documents become pages, filled from LK
+    // create every page first, so mentions between the copied documents resolve to their pages
+    const knownDocs = (this.E.state.knownDocs ??= {});
+    const created = [];
+    for (const d of this.pageDocs(r)) {
+      let docHidden;
+      try { docHidden = !!(await this.client.getDocument(r.id, d.id)).isHidden; } catch { docHidden = true; }
+      const [page] = await entry.createEmbeddedDocuments("JournalEntryPage", [{
+        name: d.name || r.name, type: "text", text: { content: "", format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.HTML },
+        ...(docHidden ? { ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.NONE } } : {}),
+        flags: { [MODULE_ID]: { documentId: d.id, name: d.name, version: null, hash: hashString(""), docHidden } },
+      }], syncOpt());
+      knownDocs[d.id] = 1;
+      created.push(page);
+    }
+    await this.E.saveState();
+    const ctx = this.converterContext();
+    for (const page of created) await this.pullPage(page, { ctx, force: true });
+    // pages the GM already added before the sync ran (rare) are pushed as extra documents
+    for (const p of entry.pages) if (p.type === "text" && !flag(p, "documentId") && !flag(p, "exclude")) await this.pushPageCreate(p);
+    this.E.log(`created LegendKeeper page "${entry.name}" from a template`);
+  }
+
   async pushPageCreate(page) {
     const entry = page.parent;
-    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
+    if (!this.syncable(page) || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId");
     if (!rid) return this.pushEntryCreate(entry);
     const ctx = this.converterContext();
@@ -849,10 +1000,12 @@ export class JournalSync {
       docId = d.id;
     }
     // initialPending: the LK document exists but our first upload hasn't been confirmed yet
-    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
-    (this.E.state.knownDocs ??= {})[docId] = 1;
-    const html = page.text?.content ?? "";
+    const html = this.pageSource(page);
     const blocks = await this.pageBlocks(page, ctx);
+    // initialSent: what LK may hold if only we touched it (the new empty document, or our upload)
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true,
+      [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks([])), hashString(canonicalBlocks(blocks))] }, syncOpt());
+    (this.E.state.knownDocs ??= {})[docId] = 1;
     const res = await this.client.putBlocks(rid, docId, blocks);
     await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx, { expectHtml: html, pushed: true });
   }
@@ -907,8 +1060,9 @@ export class JournalSync {
     }
     const parent = await this.parentResourceFor(doc);
     if (parent !== undefined && parent !== (flag(doc, "parentId") ?? null) && parent !== rid) {
-      await this.client.moveResource(rid, parent);
+      const moved = await this.client.moveResource(rid, parent);
       update[`flags.${MODULE_ID}.parentId`] = parent;
+      if (moved?.rank) update[`flags.${MODULE_ID}.lkRank`] = moved.rank; // the order sync places it
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
     if (sentName !== null && doc.name !== sentName) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));

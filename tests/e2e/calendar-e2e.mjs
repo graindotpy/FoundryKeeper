@@ -83,6 +83,7 @@ async function arm(relay = RELAY) {
     // The key is NOT saved in the browser's settings: that would make this client a candidate sync leader
     // and could start a full journal sync. The calendar part only needs this client object.
     E.refresh = async () => {}; // and never let leader election start the full sync in this tab
+    E.isConfigured = () => true; // the calendar window lists timelines only for a configured engine
     // the calendar sync only uses this client, so the world's own sync settings are left alone
     E.stop?.();
     E.client = new (E.makeClient().constructor)({ apiKey: key, projectId: project, relayUrl: relay || null });
@@ -228,11 +229,16 @@ try {
 
   await step("ui: the calendar window renders", async () => {
     await ev(() => game.foundrykeeper.calendar.configure());
-    await page.waitForSelector("#foundrykeeper-calendar select[name=timeline] option:nth-child(2)", { timeout: 30000 });
+    await page.waitForFunction(() => [...document.querySelectorAll("#foundrykeeper-calendar select[name=timeline] option")].some(o => /calendar-sync test/.test(o.textContent)), null, { timeout: 30000 });
     const txt = await page.textContent("#foundrykeeper-calendar");
     assert.match(txt, /calendar-sync test: Campaign timeline/);
     assert.match(txt, /Greyhawk/);
-    if (process.env.SHOT) await page.locator("#foundrykeeper-calendar").screenshot({ path: process.env.SHOT });
+    if (process.env.SHOT) {
+      // a page screenshot clipped to the window skips the element-stability wait, which headless SwiftShader can stall
+      const box = await page.locator("#foundrykeeper-calendar").boundingBox();
+      await page.screenshot({ path: process.env.SHOT, clip: box ?? undefined, animations: "disabled", timeout: 60000 })
+        .catch(e => console.log(`   (screenshot skipped: ${e.message.split("\n")[0]})`));
+    }
     await ev(() => foundry.applications.instances.get("foundrykeeper-calendar")?.close());
   });
 } finally {

@@ -12,9 +12,11 @@ export const S = {
   mapsParentId: "mapsParentId",
   pollSeconds: "pollSeconds",
   syncJournals: "syncJournals",
+  syncMediaPages: "syncMediaPages",
   syncScenes: "syncScenes",
   syncPins: "syncPins",
   pushNotes: "pushNotes",
+  syncOrder: "syncOrder",
   lkDeleteAction: "lkDeleteAction",
   foundryDeleteAction: "foundryDeleteAction",
   sceneDeleteAction: "sceneDeleteAction",
@@ -47,6 +49,8 @@ export function registerSettings(onChange) {
 
   reg(S.pollSeconds, { scope: "world", config: true, type: Number, default: 30, range: { min: 10, max: 600, step: 5 }, onChange });
   reg(S.syncJournals, { scope: "world", config: true, type: Boolean, default: true, onChange });
+  reg(S.syncMediaPages, { scope: "world", config: true, type: Boolean, default: true, onChange });
+  reg(S.syncOrder, { scope: "world", config: true, type: Boolean, default: true, onChange });
   reg(S.syncScenes, { scope: "world", config: true, type: Boolean, default: true, onChange });
   reg(S.syncPins, { scope: "world", config: true, type: Boolean, default: true, onChange });
   reg(S.pushNotes, { scope: "world", config: true, type: Boolean, default: true, onChange });

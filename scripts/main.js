@@ -6,11 +6,18 @@ import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
 import { registerCalendarSettings, calendarApi } from "./calendar-sync.js";
 import { registerCalendarMenu, openCalendarConfig } from "./calendar-ui.js";
+import { registerPinVisibility } from "./pin-visibility.js";
+import { registerTemplatePicker } from "./templates.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { AutoLinker } from "./autolink-foundry.js";
+import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
+import { registerActorLinks } from "./actor-link.js";
+import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
 import { registerTimelineControls, logEvent, LogEventDialog, onSocket as onTimelineSocket } from "./timeline.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
+let autoLinker;
 let refreshTimer;
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => engine?.refresh(), 250); };
 
@@ -22,6 +29,16 @@ function init() {
   registerCalendarMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  autoLinker = new AutoLinker(engine);
+  autoLinker.registerSettings();
+  autoLinker.registerControls();
+  registerPinVisibility();
+  registerTemplatePicker();
+  registerStatusPanel();
+  registerActorLinks();
+  registerSearchButton();
+  // keybindings can only be registered during init
+  if (!game.ready) registerSearchKeybinding();
   registerTimelineControls();
   game.foundrykeeper = {
     engine,
@@ -35,6 +52,10 @@ function init() {
       /** Open the calendar settings window. */
       configure: { value: () => openCalendarConfig() },
     }),
+    /** Open the sync status panel (queue, errors, conflicts). */
+    openStatus() { return FoundryKeeperStatus.show(); },
+    /** Open the LegendKeeper search window, optionally with a query already run. */
+    search(query) { return LegendKeeperSearch.open(query); },
     /** Run a full sync now (on whichever GM client is the sync leader). */
     syncNow() {
       if (engine.running) return engine.syncNow();
@@ -45,6 +66,11 @@ function init() {
     importToLegendKeeper(options) { return engine.bulkCopy("toLk", options); },
     /** One-off copy of everything in scope from LegendKeeper to Foundry (pages, and maps as scenes). */
     importFromLegendKeeper(options) { return engine.bulkCopy("fromLk", options); },
+    autoLinker,
+    /** Turn page names and LK aliases in a journal entry into links. */
+    autoLinkEntry(entry) { return autoLinker.linkEntry(entry); },
+    /** Auto-link every journal entry, and LK pages with no Foundry copy. Options: { foundry, legendKeeper, dryRun, resourceIds }. */
+    autoLinkAll(options) { return autoLinker.linkAll(options); },
     /**
      * Add an event to a LegendKeeper timeline, dated by the in-game calendar.
      * e.g. game.foundrykeeper.logEvent({ name: "The mill burned", link: game.journal.getName("Millbrook") })
@@ -67,6 +93,7 @@ function init() {
 
 async function ready() {
   engine.registerHooks();
+  autoLinker.registerHooks();
   game.socket.on(SOCKET, msg => {
     if (msg?.type === "syncNow" && engine.running) engine.syncNow();
     else onTimelineSocket(msg);

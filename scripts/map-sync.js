@@ -12,6 +12,7 @@
 import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
 import { lkPosToScene, sceneToLkPos, samePos } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
+import { isFeatureHidden } from "./pin-visibility.js";
 
 const VIDEO = /\.(webm|mp4|m4v|ogv|ogg)(\?|$)/i;
 const DEFAULT_ICON = "icons/svg/book.svg";
@@ -275,7 +276,7 @@ export class MapSync {
     return { entry, page, rid };
   }
 
-  noteData(feature, scene, idx) {
+  noteData(feature, scene, idx, hidden = false) {
     const img = flag(scene, "mapImage");
     const pt = lkPosToScene(feature.pos, img, this.rect(scene));
     const { entry, page } = this.entryFor(feature, idx);
@@ -291,6 +292,7 @@ export class MapSync {
       [`flags.${MODULE_ID}.pos`]: feature.pos,
       [`flags.${MODULE_ID}.name`]: name,
       [`flags.${MODULE_ID}.uri`]: feature.uri ?? null,
+      [`flags.${MODULE_ID}.hidden`]: hidden,
       [`flags.${MODULE_ID}.target`]: `${entry?.id ?? ""}|${page?.id ?? ""}`,
     };
     if (color && /^#[0-9a-f]{6}$/i.test(color)) data["texture.tint"] = color;
@@ -305,6 +307,8 @@ export class MapSync {
     try { features = await this.client.listFeatures(resourceId, documentId); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
     const pins = features.filter(f => f.type === "pin" && Array.isArray(f.pos));
+    const byId = new Map(features.map(f => [f.id, f]));
+    const hiddenOf = f => isFeatureHidden(f, byId);
     const idx = this.E.journals.index();
     const notes = scene.notes.contents;
     const byFeature = new Map(notes.filter(n => flag(n, "featureId")).map(n => [flag(n, "featureId"), n]));
@@ -327,7 +331,7 @@ export class MapSync {
         if (handled.has(f.id)) continue;
         const note = byFeature.get(f.id);
         if (!note) {
-          toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx)));
+          toCreate.push(foundry.utils.expandObject(this.noteData(f, scene, idx, hiddenOf(f))));
           continue;
         }
         this.known()[f.id] = 1;
@@ -352,7 +356,8 @@ export class MapSync {
         const localRetarget = nf.target !== undefined && curTarget !== nf.target;
         if (localRetarget && !remoteRetarget) {
           // retargeted in Foundry (maybe while no sync leader was online): keep it, and tell LK
-          if (get(S.pushNotes) && !this.E.pullOnly) await this.pushNoteUpdate(note);
+          // only the target: if LK also moved the pin, LK's position wins (queued above)
+          if (get(S.pushNotes) && !this.E.pullOnly) await this.pushNoteUpdate(note, { targetOnly: lkMoved });
         } else if (wantTarget !== curTarget) {
           u.entryId = d.entryId; u.pageId = d.pageId;
           u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; u[`flags.${MODULE_ID}.target`] = wantTarget;
@@ -360,6 +365,7 @@ export class MapSync {
           u[`flags.${MODULE_ID}.uri`] = f.uri ?? null; u[`flags.${MODULE_ID}.target`] = wantTarget;
         }
         if ((f.name || f.inherited?.name || "") !== (nf.name ?? "")) { u.text = d.text; u[`flags.${MODULE_ID}.name`] = d[`flags.${MODULE_ID}.name`]; }
+        if (hiddenOf(f) !== !!nf.hidden) u[`flags.${MODULE_ID}.hidden`] = hiddenOf(f);
         if (Object.keys(u).length) {
           const ex = toUpdate.find(x => x._id === note.id);
           if (ex) Object.assign(ex, u); else toUpdate.push({ _id: note.id, ...u });
@@ -416,7 +422,7 @@ export class MapSync {
     this.E.log(`added pin "${params.name}" to LegendKeeper map "${scene.name}"`);
   }
 
-  async pushNoteUpdate(note) {
+  async pushNoteUpdate(note, { targetOnly = false } = {}) {
     const scene = note.parent;
     if (this.sceneOff(scene) || flag(note, "exclude")) return;
     const fid = flag(note, "featureId");
@@ -427,7 +433,7 @@ export class MapSync {
     const { params, pos } = this.featureParams(note, scene);
     const img = flag(scene, "mapImage");
     const patch = {};
-    if (!samePos(pos, flag(note, "pos"), img)) patch.pos = pos;
+    if (!targetOnly && !samePos(pos, flag(note, "pos"), img)) patch.pos = pos;
     const oldUri = flag(note, "uri") ?? null, newUri = params.uri ?? null;
     const unlink = oldUri && !newUri;  // target cleared (or now points at something LK can't link)
     if (newUri && newUri !== oldUri) patch.uri = newUri;
@@ -454,7 +460,7 @@ export class MapSync {
     }
     if (newId !== fid) { this.forget(fid); this.known()[newId] = 1; }
     // baselines advance only after LK accepted the change
-    await note.update({ [`flags.${MODULE_ID}.pos`]: pos, [`flags.${MODULE_ID}.uri`]: newUri, [`flags.${MODULE_ID}.featureId`]: newId, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
+    await note.update({ ...(targetOnly ? {} : { [`flags.${MODULE_ID}.pos`]: pos }), [`flags.${MODULE_ID}.uri`]: newUri, [`flags.${MODULE_ID}.featureId`]: newId, [`flags.${MODULE_ID}.target`]: target }, syncOpt());
   }
 
 
