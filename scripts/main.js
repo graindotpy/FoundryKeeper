@@ -4,6 +4,7 @@
  */
 import { MODULE_ID, registerSettings, flag } from "./settings.js";
 import { SyncEngine } from "./engine.js";
+import { registerPinVisibility } from "./pin-visibility.js";
 import { registerTemplatePicker } from "./templates.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
 import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
@@ -21,6 +22,7 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  registerPinVisibility();
   registerTemplatePicker();
   registerStatusPanel();
   registerActorLinks();
