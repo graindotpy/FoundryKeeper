@@ -25,7 +25,7 @@ import { spawn, execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { join, resolve, dirname, delimiter } from "node:path";
+import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -261,7 +261,7 @@ async function relay() {
   const log = openSync(join(HOME, "relay.log"), "a");
   const child = spawn(process.execPath, ["-r", join(HERE, "bind-localhost.cjs"), join(CHECKOUT, "relay/server.mjs")], { detached: true, windowsHide: true,
     stdio: ["ignore", log, log], env: { ...process.env, PORT: String(RELAY_PORT), ALLOWED_ORIGINS: origins,
-      FK_IDLE_LOCKS: readdirSync(join(HOME, "instances")).map(n => join(HOME, "instances", n, "test.lock")).join(delimiter) } });
+      FK_IDLE_LOCK_DIR: join(HOME, "instances") } }); // stops itself once no instance has run a test for 10 min
   child.unref(); writeFileSync(join(HOME, "relay.pid"), String(child.pid));
   for (let i = 0; i < 20 && !(await up()); i++) await sleep(250);
   return base;

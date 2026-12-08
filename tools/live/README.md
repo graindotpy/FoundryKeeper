@@ -44,7 +44,7 @@ Servers only run while they're needed:
 
 - `run`, `reset` and `sessions` start the instance they need and, when they finish (or fail), stop every
   idle instance and the relay. `KEEP_UP=1` leaves them running.
-- As a backstop, every server and the relay stop themselves after 10 minutes with no test lock held
+- As a backstop, each server (its own lock) and the relay (any instance's lock) stop themselves after 10 minutes with no test lock held
   (`FK_IDLE_MINUTES`), so one left behind by a killed run or a bare `start` doesn't linger.
 - `down` stops every idle instance and the relay by hand.
 
