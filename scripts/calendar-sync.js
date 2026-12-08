@@ -26,6 +26,10 @@ export const MARKER_NAME = "Current date";
 const MARKER_COLOR = "#D97706";
 const SECONDS_PER_MINUTE = 60;
 
+export const minutesFromWorldTime = seconds => Math.floor(Number(seconds) / SECONDS_PER_MINUTE);
+/** Seconds past the minute, 0-59 also before the epoch (where `%` would go negative). */
+const secondsInMinute = seconds => seconds - minutesFromWorldTime(seconds) * SECONDS_PER_MINUTE;
+
 let current = null; // LKCalendar for the linked calendar, or null
 
 const cget = key => game.settings.get(MODULE_ID, key);
@@ -81,7 +85,7 @@ function makeCalendarClass(lk) {
       const minutes = lk.toMinutes({
         year: year ?? now.year, monthIndex: month ?? now.monthIndex, day: day ?? now.day, hour: now.hour, minute: now.minute,
       });
-      await game.time.set(minutes * SECONDS_PER_MINUTE + (game.time.worldTime % SECONDS_PER_MINUTE));
+      await game.time.set(minutes * SECONDS_PER_MINUTE + secondsInMinute(game.time.worldTime));
     }
 
     isLeapYear(year) { return lk.isLeapYear(year + lk.firstYear); }
@@ -187,7 +191,7 @@ export function registerCalendarSettings() {
 
 // ------------------------------------------------------------------ the public API
 
-export const minutesFromWorldTime = seconds => Math.floor(Number(seconds) / SECONDS_PER_MINUTE);
+
 
 /** `game.foundrykeeper.calendar`: in-game dates in LegendKeeper's terms, for other features and macros. */
 export const calendarApi = {
@@ -363,7 +367,7 @@ export class CalendarSync {
   async setFoundryTime(minutes, from) {
     const seconds = minutes * SECONDS_PER_MINUTE;
     // keep the seconds within the minute Foundry already had
-    const keep = game.time.worldTime - minutesFromWorldTime(game.time.worldTime) * SECONDS_PER_MINUTE;
+    const keep = secondsInMinute(game.time.worldTime);
     await game.time.set(seconds + keep, { [MODULE_ID]: true });
     this.E.log(`calendar: Foundry date set from ${from} to ${current.formatDate(minutes, "time")}`);
   }
