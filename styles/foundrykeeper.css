@@ -96,3 +96,12 @@ a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Fo
 .fk-search-lk:hover { opacity: 1; }
 .fk-search-help { margin: 0; font-size: 11px; opacity: 0.6; }
 .fk-search-button { flex: 0 0 auto; }
+
+/* Log timeline event */
+.foundrykeeper-log-event .window-content { gap: 0.4rem; }
+.foundrykeeper-log-event .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; margin: 0.2rem 0; }
+.foundrykeeper-log-event .fk-error { color: var(--color-level-error, #c33); }
+.foundrykeeper-log-event .form-fields input[type="text"] { flex: 1; }
+.foundrykeeper-log-event .form-footer { display: flex; }
+.fk-timeline-card p { margin: 0.2rem 0; }
+.fk-timeline-card .fk-tl-meta { font-size: var(--font-size-12, 12px); opacity: 0.85; }

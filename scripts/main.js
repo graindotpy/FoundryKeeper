@@ -13,6 +13,7 @@ import { AutoLinker } from "./autolink-foundry.js";
 import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
 import { registerActorLinks } from "./actor-link.js";
 import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
+import { registerTimelineControls, logEvent, LogEventDialog, onSocket as onTimelineSocket } from "./timeline.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
@@ -38,6 +39,7 @@ function init() {
   registerSearchButton();
   // keybindings can only be registered during init
   if (!game.ready) registerSearchKeybinding();
+  registerTimelineControls();
   game.foundrykeeper = {
     engine,
     FoundryKeeperConfig,
@@ -69,6 +71,13 @@ function init() {
     autoLinkEntry(entry) { return autoLinker.linkEntry(entry); },
     /** Auto-link every journal entry, and LK pages with no Foundry copy. Options: { foundry, legendKeeper, dryRun, resourceIds }. */
     autoLinkAll(options) { return autoLinker.linkAll(options); },
+    /**
+     * Add an event to a LegendKeeper timeline, dated by the in-game calendar.
+     * e.g. game.foundrykeeper.logEvent({ name: "The mill burned", link: game.journal.getName("Millbrook") })
+     */
+    logEvent,
+    /** Open the Log timeline event dialog. */
+    openLogEvent(prefill) { return new LogEventDialog(prefill).render(true); },
     /** Pull/push one journal entry straight away. */
     syncEntry(entry) {
       if (!engine.running) return this.syncNow();
@@ -87,6 +96,7 @@ async function ready() {
   autoLinker.registerHooks();
   game.socket.on(SOCKET, msg => {
     if (msg?.type === "syncNow" && engine.running) engine.syncNow();
+    else onTimelineSocket(msg);
   });
   await engine.refresh();
   if (game.user.isGM && !engine.isConfigured() && !game.user.getFlag(MODULE_ID, "welcomed")) {

@@ -11,6 +11,7 @@ A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](http
 - **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
 
 - **Search LegendKeeper from Foundry.** Press **Ctrl+K** (or the magnifying glass at the top of the Journal sidebar) to search page names, aliases and text in LegendKeeper. Enter opens the synced journal entry at the matching page; pages that aren't synced, or Shift+Enter, open in LegendKeeper.
+- **Log timeline events from play.** Type `/lkevent The mill burned down` in chat (or use "Log timeline event" on a journal entry, scene or chat message) and the event lands on a LegendKeeper timeline, dated with the in-game date and linked to the page or scene. See [Timeline events](#timeline-events).
 
 ## How it works
 
@@ -36,7 +37,7 @@ Foundry (GM's browser)                                    LegendKeeper
 | Hidden page | Entry with no player access (hiding later removes the access the import gave; un-hiding restores it) |
 | Hidden document | Page with no player access (follows later hide/un-hide too) |
 | Page document (one way, from Foundry) | Image, PDF or video page of that entry (see below) |
-| Map, board, timeline documents | Not synced (use "Open in LegendKeeper") |
+| Map, board, timeline documents | Not synced (use "Open in LegendKeeper"); timeline events can be added from Foundry |
 | Map pin linked to a page | Map note linked to that page's entry |
 | Order of sibling pages (`rank`) | `sort` of the entries, and separately the subfolders, in a folder (both ways; a page's own content entry sorts first in its folder) |
 
@@ -109,6 +110,18 @@ Names link to the journal entry (`@UUID[...]`); a LegendKeeper page with no Foun
 Aliases come from LegendKeeper, so only a GM with an API key matches them; other users match entry names only. In chat, only entries that everyone who sees the message can open are linked.
 
 From the console: `game.foundrykeeper.autoLinkEntry(entry)` and `game.foundrykeeper.autoLinkAll({ foundry, legendKeeper, dryRun })`.
+
+### Timeline events
+
+GMs can add events to a LegendKeeper timeline while playing:
+
+- **Chat:** `/lkevent <what happened>` logs it straight away, linked to the scene you're viewing if that scene is on LegendKeeper. `/lkevent` on its own opens the dialog.
+- **Dialog:** "Log timeline event" in the header of a journal entry and in the right-click menu of journal entries, scenes and chat messages (a chat message fills in the event name). Pick the timeline and lane, what the event links to, the precision (year, month, day or time) and whether it's hidden from LegendKeeper members who aren't admins. "New timeline page…" creates a page with a timeline (under the LegendKeeper root, if you set one) and a "From Foundry" lane.
+- **Console/macros:** `game.foundrykeeper.logEvent({ name, link, date, precision, hidden })`, where `link` is a synced journal entry or scene.
+
+The date is the in-game date: from the linked LegendKeeper calendar when calendar sync is on (exact, as minutes on the calendar), otherwise Foundry's own calendar date as text (e.g. "Hammer 5, 1492"), which LegendKeeper reads with the timeline's calendar. You can type any other date in the dialog. The last timeline and lane used are remembered for the next event.
+
+Each logged event posts a GM-only chat card with a link to the timeline and a "Remove from timeline" button. A GM whose browser has no API key can still log events: the sync leader's browser makes the call.
 
 ### Settings (Configure Settings → FoundryKeeper)
 
