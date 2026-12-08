@@ -10,6 +10,8 @@ A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](http
 
 - **One-off copies** in either direction, for starting a new LegendKeeper project from an existing world or the reverse. Copying from LegendKeeper also turns its maps into new scenes, with their pins as notes.
 
+- **Search LegendKeeper from Foundry.** Press **Ctrl+K** (or the magnifying glass at the top of the Journal sidebar) to search page names, aliases and text in LegendKeeper. Enter opens the synced journal entry at the matching page; pages that aren't synced, or Shift+Enter, open in LegendKeeper.
+
 ## How it works
 
 ```
