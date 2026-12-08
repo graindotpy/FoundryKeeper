@@ -174,14 +174,25 @@ async function lkReq(m, method, path) {
 
 /**
  * The key's hourly budget (LK: 6,000 requests an hour per key, shared by every run and thread using it).
- * LK's headers describe whichever window is tighter: while the per-minute one (300) is shown, the hour
- * still has more than that left, so report the hourly figure as unknown-but-healthy (Infinity).
+ * LK's headers describe whichever window is tighter, so the hourly balance is only known while the
+ * 6,000/h window is the one reported (`known: false` otherwise).
  */
 async function lkBudget(m) {
   const r = await fetch("https://www.legendkeeper.com/api/v3/projects", { headers: { Authorization: `Bearer ${lkKey(m)}` } });
   const limit = Number(r.headers.get("x-ratelimit-limit")), left = Number(r.headers.get("x-ratelimit-remaining"));
-  const remaining = r.status === 429 && limit >= 1000 ? 0 : limit >= 1000 ? left : Infinity;
-  return { remaining, reset: new Date(Number(r.headers.get("x-ratelimit-reset")) * 1000) };
+  const known = limit >= 1000;
+  return { known, remaining: known ? (r.status === 429 ? 0 : left) : null, reset: new Date(Number(r.headers.get("x-ratelimit-reset")) * 1000) };
+}
+
+/**
+ * Full sync runs started on this key in the last hour, from a ledger every run on this PC appends to
+ * (lk-runs.log, beside the instances). It can't see other machines using the key.
+ */
+const RUNS_PER_HOUR = Number(process.env.FK_LK_RUNS_PER_HOUR ?? 2);
+function recentRuns(m) {
+  const f = join(HOME, "lk-runs.log"), since = Date.now() - 3600_000;
+  const lines = existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean) : [];
+  return { f, n: lines.map(l => l.split("\t")).filter(([t, k]) => k === keyFile(m) && Date.parse(t) > since).length };
 }
 
 async function reset(name) {
@@ -245,7 +256,12 @@ async function run(name, which = "e2e", moduleDir) {
   const m = meta(name);
   // one full e2e run uses roughly 1,000-2,000 LK requests: don't start one that would run the key dry
   const before = await lkBudget(m), need = Number(process.env.FK_LK_MIN ?? 2500);
-  if (!(before.remaining >= need)) die(`LK key has ${before.remaining} of its hourly requests left (need ${need}); it resets at ${before.reset.toLocaleTimeString()}`);
+  if (before.known && before.remaining < need) die(`LK key has ${before.remaining} of its hourly requests left (need ${need}); it resets at ${before.reset.toLocaleTimeString()}`);
+  if (which === "e2e") { // the hourly balance is usually hidden behind the per-minute window: count our own runs too
+    const { f, n } = recentRuns(m);
+    if (n >= RUNS_PER_HOUR) die(`${n} full e2e run(s) already started on this LK key in the last hour (limit ${RUNS_PER_HOUR}, FK_LK_RUNS_PER_HOUR)`);
+    writeFileSync(f, `${new Date().toISOString()}\t${keyFile(m)}\t${name}\n`, { flag: "a" });
+  }
   await start(name); await reset(name);
   const r = spawnSync(process.execPath, [join(m.module, tests[which])], { stdio: "inherit", env: { ...process.env,
     FOUNDRY_URL: url(m), FOUNDRY_WORLD: WORLD, FOUNDRY_USER: process.env.FOUNDRY_USER ?? "claude2",
@@ -253,7 +269,7 @@ async function run(name, which = "e2e", moduleDir) {
     BROWSER_CHANNEL: "chrome", PLAYWRIGHT_MODULE: pathToFileURL(join(HOME, "node_modules/playwright-core/index.mjs")).href } });
   process.exitCode = r.status ?? 1;
   const after = await lkBudget(m).catch(() => null);
-  if (after) console.log(`LK requests left this hour: ${Number.isFinite(after.remaining) ? after.remaining : "over 300"} (other runs share the key)`);
+  if (after) console.log(`LK requests left this hour: ${after.known ? after.remaining : "not reported (the per-minute window is tighter)"}`);
 }
 
 async function sessions(name, n = 4) {

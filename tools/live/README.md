@@ -57,8 +57,10 @@ a minute), shared by every run and every thread using that key. One full `e2e` r
 1,000-2,000 requests; three at once on one key emptied the hour's budget, which then blocked every
 other user of the key until it reset. So:
 
-- `run` checks the key's remaining hourly budget first and refuses to start below `FK_LK_MIN`
-  (default 2,500), and prints what is left afterwards.
+- `run` refuses to start when LK reports the hourly window with less than `FK_LK_MIN` (default 2,500)
+  left. LK's headers usually show the tighter per-minute window instead, so `run` also counts the full
+  e2e runs started on that key in the last hour (`lk-runs.log` in `FK_LIVE_HOME`) and refuses past
+  `FK_LK_RUNS_PER_HOUR` (default 2). Runs on other machines using the same key aren't counted.
 - With the one Claude Testing key, run **at most two full sync e2e runs per hour**, one at a time or two
   together. Calendar runs and Foundry-only checks are cheap and can run alongside.
 - For real parallel sync runs, give each instance its own scratch LK project and key (each key has its
