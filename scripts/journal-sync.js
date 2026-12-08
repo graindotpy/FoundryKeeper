@@ -505,7 +505,7 @@ export class JournalSync {
   async unlinkPages(entry) {
     const ups = entry.pages.filter(p => flag(p, "documentId")).map(p => ({
       _id: p.id, [`flags.${MODULE_ID}.-=documentId`]: null, [`flags.${MODULE_ID}.-=version`]: null,
-      [`flags.${MODULE_ID}.-=initialPending`]: null,
+      [`flags.${MODULE_ID}.-=initialPending`]: null, [`flags.${MODULE_ID}.-=initialSent`]: null,
     }));
     for (const u of ups) delete this.E.state.knownDocs?.[entry.pages.get(u._id).flags[MODULE_ID].documentId];
     if (ups.length) await entry.updateEmbeddedDocuments("JournalEntryPage", ups, syncOpt());
@@ -604,9 +604,11 @@ export class JournalSync {
     const f = flags(page);
     const html = page.text?.content ?? "";
     if (f.initialPending) {
-      // the first upload never completed: finish it (LK holds only what we created) rather than
-      // treating LK's empty/initial document as a competing edit
-      return this.pushPage(page, { ctx, lkVersion: lk.version });
+      // The first upload never completed. If LK still holds only what we created (empty, or the
+      // content we sent), finish it; if someone edited it meanwhile, that's a real conflict.
+      const untouched = (f.initialSent ?? [hashString(canonicalBlocks([]))]).includes(hashString(canonicalBlocks(lk.blocks)));
+      if (untouched) return this.pushPage(page, { ctx, lkVersion: lk.version });
+      return this.resolveConflict(page, lk, ctx);
     }
     // pending images mean the Foundry page holds content LK doesn't have yet: never let LK's
     // placeholder version overwrite it; the upload itself is retried at most every 15 minutes
@@ -670,6 +672,7 @@ export class JournalSync {
         [`flags.${MODULE_ID}.imagePending`]: true,
         [`flags.${MODULE_ID}.imageTry`]: Date.now(),
         [`flags.${MODULE_ID}.initialPending`]: false,
+        [`flags.${MODULE_ID}.-=initialSent`]: null,
       }, syncOpt());
       this.E.warn(`some images in "${page.parent.name} / ${page.name}" couldn't be uploaded; kept them in Foundry and will retry`);
       return;
@@ -682,6 +685,7 @@ export class JournalSync {
       [`flags.${MODULE_ID}.hash`]: hashString(html),
       [`flags.${MODULE_ID}.imagePending`]: false,
       [`flags.${MODULE_ID}.initialPending`]: false,
+      [`flags.${MODULE_ID}.-=initialSent`]: null,
     }, { ...syncOpt(), diff: false, recursive: true });
     // Foundry may clean the HTML on save: record the hash of what was stored
     const stored = page.text?.content ?? "";
@@ -817,7 +821,8 @@ export class JournalSync {
     const n = Math.min(first.length, docs.length);
     const links = [];
     for (let i = 0; i < n; i++) {
-      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true });
+      links.push({ _id: first[i].id, [`flags.${MODULE_ID}.documentId`]: docs[i].id, [`flags.${MODULE_ID}.name`]: docs[i].name, [`flags.${MODULE_ID}.initialPending`]: true,
+        [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks(documents[i].blocks))] });
       (this.E.state.knownDocs ??= {})[docs[i].id] = 1;
     }
     if (links.length) await entry.updateEmbeddedDocuments("JournalEntryPage", links, syncOpt());
@@ -853,10 +858,12 @@ export class JournalSync {
       docId = d.id;
     }
     // initialPending: the LK document exists but our first upload hasn't been confirmed yet
-    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true }, syncOpt());
-    (this.E.state.knownDocs ??= {})[docId] = 1;
     const html = page.text?.content ?? "";
     const blocks = await this.pageBlocks(page, ctx);
+    // initialSent: what LK may hold if only we touched it (the new empty document, or our upload)
+    await page.update({ [`flags.${MODULE_ID}.documentId`]: docId, [`flags.${MODULE_ID}.name`]: page.name, [`flags.${MODULE_ID}.version`]: null, [`flags.${MODULE_ID}.initialPending`]: true,
+      [`flags.${MODULE_ID}.initialSent`]: [hashString(canonicalBlocks([])), hashString(canonicalBlocks(blocks))] }, syncOpt());
+    (this.E.state.knownDocs ??= {})[docId] = 1;
     const res = await this.client.putBlocks(rid, docId, blocks);
     await this.applyLk(page, res?.blocks ? res : await this.client.getBlocks(rid, docId), ctx, { expectHtml: html, pushed: true });
   }
