@@ -236,8 +236,13 @@ export class SyncEngine {
     if (!linkedTo && SyncEngine.countLinks() > 0) {
       // no record of the project (e.g. the state setting was reset): adopt the links if they
       // belong to the configured project rather than unlinking and re-uploading everything
-      const sample = [...game.journal, ...game.scenes].map(d => d.flags?.[MODULE_ID]?.resourceId).find(Boolean);
-      if (sample) {
+      // several samples, most recently changed first: links to pages deleted in LK must not
+      // unlink the whole world
+      const samples = [...new Set([...game.journal, ...game.folders, ...game.scenes]
+        .filter(d => d.flags?.[MODULE_ID]?.resourceId)
+        .sort((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0))
+        .map(d => d.flags[MODULE_ID].resourceId))].slice(0, 10);
+      for (const sample of samples) {
         try { await this.client.getResource(sample); this.state.projectId = current; await this.saveState(); return; }
         catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
       }
