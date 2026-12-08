@@ -551,6 +551,11 @@ try {
     assert.match(after.pages[0].html, /Changed in Foundry/);
     const blocks = await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`);
     assert.match(blocks.text, /Changed in LK/);
+    // deleting the excluded entry in Foundry leaves the LK page alone
+    await ev(() => game.journal.getName("FK E2E Rumour").delete());
+    await idle();
+    const still = await lk("GET", `/resources/${e.flags.resourceId}`);
+    assert.equal(still.id, e.flags.resourceId, "LK page kept");
   });
 
   await step("ignore: 'keep it unsynced' doesn't re-create the page in LK", async () => {

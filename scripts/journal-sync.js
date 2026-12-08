@@ -315,11 +315,12 @@ export class JournalSync {
           }
           // linked before but its page is gone: deleted in Foundry while no sync leader was online
           if (knownDocs[d.id] && !this.E.pullOnly) {
-            delete knownDocs[d.id];
             if (get(S.foundryDeleteAction) === "delete") {
+              // the record is dropped only once LK confirms; a failure retries next cycle
               await this.pushPageDelete({ name: d.name, flags: { [MODULE_ID]: { documentId: d.id } } }, entry);
               continue;
             }
+            delete knownDocs[d.id]; // "keep the LK page": import it again
           }
           // a document hidden in LK (GM-only) becomes a page players can't see, whatever the entry
           // allows; if its visibility can't be read, fail closed (GM-only until a later check says otherwise)
@@ -805,10 +806,13 @@ export class JournalSync {
 
   async pushPageDelete(pageData, entry) {
     const rid = flag(entry, "resourceId"), did = pageData?.flags?.[MODULE_ID]?.documentId;
-    if (did && this.E.state.knownDocs) delete this.E.state.knownDocs[did];
-    if (!rid || !did || get(S.foundryDeleteAction) !== "delete") return;
+    const forget = () => { if (did && this.E.state.knownDocs) delete this.E.state.knownDocs[did]; };
+    // excluded page or entry (or outside the synced folder): leave the LK copy alone
+    if (pageData?.flags?.[MODULE_ID]?.exclude || !this.inFoundryScope(entry)) { forget(); return; }
+    if (!rid || !did || get(S.foundryDeleteAction) !== "delete") { forget(); return; }
     try { await this.client.deleteDocument(rid, did); this.E.log(`deleted LK document "${pageData.name}"`); }
     catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.code === "ALREADY_DELETED"))) throw err; }
+    forget(); // only once LK confirmed (or the document was already gone)
   }
 
   /** Entry or folder renamed / moved in Foundry. */
@@ -845,6 +849,17 @@ export class JournalSync {
   async pushDelete(docData, kind) {
     const rid = docData?.flags?.[MODULE_ID]?.resourceId;
     if (!rid) return;
+    // excluded (itself or via a folder), or outside the synced folder: leave the LK page alone
+    const parent = docData.folder ? game.folders.get(docData.folder) : null;
+    const excludedByFolder = parent && [parent, ...(parent.ancestors ?? [])].some(f => flag(f, "exclude"));
+    const root = this.syncFolder();
+    // (a parent folder deleted in the same operation can't be checked any more: treat it as in scope)
+    const outside = root && (docData.folder ? (parent && parent.id !== root.id && !parent.ancestors.some(a => a.id === root.id)) : true);
+    if (docData.flags?.[MODULE_ID]?.exclude || excludedByFolder || outside) {
+      delete this.E.state.known?.[rid];
+      await this.E.saveState();
+      return;
+    }
     // the resource may still be represented by its twin (folder <-> content entry)
     const twin = kind === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
       : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
