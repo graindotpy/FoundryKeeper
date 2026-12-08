@@ -29,6 +29,15 @@ a.fk-lk-mention::before { content: "\f518"; font-family: var(--font-awesome, "Fo
 .foundrykeeper-config .form-fields input[type="url"], .foundrykeeper-config .form-fields input[type="password"] { flex: 1; }
 .foundrykeeper-config .fk-copy-buttons { display: flex; gap: 0.5rem; }
 
+/* Actor → LegendKeeper page picker */
+.foundrykeeper-link-picker .window-content { gap: 0.4rem; }
+.foundrykeeper-link-picker .hint { font-size: var(--font-size-12, 12px); opacity: 0.8; margin: 0; }
+.foundrykeeper-link-picker .fk-message { font-style: italic; margin: 0; }
+.foundrykeeper-link-picker .fk-results { list-style: none; margin: 0; padding: 0; max-height: 20rem; overflow-y: auto; }
+.foundrykeeper-link-picker .fk-results button { display: flex; width: 100%; gap: 0.4rem; align-items: baseline; justify-content: flex-start; text-align: left; margin: 1px 0; }
+.foundrykeeper-link-picker .fk-results .fk-name { flex: 0 1 auto; }
+.foundrykeeper-link-picker .fk-results .fk-path { flex: 1; font-size: 11px; opacity: 0.65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+
 /* LegendKeeper search */
 .foundrykeeper-search .window-content { padding: 0.5rem; }
 .fk-search { display: flex; flex-direction: column; gap: 0.4rem; height: 100%; }
