@@ -7,12 +7,14 @@ import { SyncEngine } from "./engine.js";
 import { registerPinVisibility } from "./pin-visibility.js";
 import { registerTemplatePicker } from "./templates.js";
 import { registerMenu, registerDirectoryButton, registerDocumentControls, FoundryKeeperConfig } from "./ui.js";
+import { AutoLinker } from "./autolink-foundry.js";
 import { registerStatusPanel, FoundryKeeperStatus } from "./status-panel.js";
 import { registerActorLinks } from "./actor-link.js";
 import { LegendKeeperSearch, registerSearchKeybinding, registerSearchButton } from "./search.js";
 
 const SOCKET = `module.${MODULE_ID}`;
 let engine;
+let autoLinker;
 let refreshTimer;
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => engine?.refresh(), 250); };
 
@@ -22,6 +24,9 @@ function init() {
   registerMenu();
   registerDirectoryButton();
   registerDocumentControls();
+  autoLinker = new AutoLinker(engine);
+  autoLinker.registerSettings();
+  autoLinker.registerControls();
   registerPinVisibility();
   registerTemplatePicker();
   registerStatusPanel();
@@ -46,6 +51,11 @@ function init() {
     importToLegendKeeper(options) { return engine.bulkCopy("toLk", options); },
     /** One-off copy of everything in scope from LegendKeeper to Foundry (pages, and maps as scenes). */
     importFromLegendKeeper(options) { return engine.bulkCopy("fromLk", options); },
+    autoLinker,
+    /** Turn page names and LK aliases in a journal entry into links. */
+    autoLinkEntry(entry) { return autoLinker.linkEntry(entry); },
+    /** Auto-link every journal entry, and LK pages with no Foundry copy. Options: { foundry, legendKeeper, dryRun, resourceIds }. */
+    autoLinkAll(options) { return autoLinker.linkAll(options); },
     /** Pull/push one journal entry straight away. */
     syncEntry(entry) {
       if (!engine.running) return this.syncNow();
@@ -61,6 +71,7 @@ function init() {
 
 async function ready() {
   engine.registerHooks();
+  autoLinker.registerHooks();
   game.socket.on(SOCKET, msg => {
     if (msg?.type === "syncNow" && engine.running) engine.syncNow();
   });
