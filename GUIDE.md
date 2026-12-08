@@ -1,3 +1,8 @@
+---
+category: Campaign notes
+audience: GM
+---
+
 # FoundryKeeper
 
 Keeps your Foundry world and your LegendKeeper project in step. Write notes in either place and they show up in the other; your scenes appear as LegendKeeper maps, with pins and map notes linked both ways.
