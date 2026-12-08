@@ -454,6 +454,18 @@ try {
     assert.ok(feat2 && !feat2.linkedResourceId && !feat2.uri, "LK pin unlinked");
   });
 
+  await step("offline-note-delete: a note deleted while offline deletes its LK pin", async () => {
+    const f = await ev(() => game.scenes.getName("FK E2E Map Renamed").flags.foundrykeeper);
+    const n = await ev(() => { const x = game.scenes.getName("FK E2E Map Renamed").notes.find(n => n.flags.foundrykeeper?.featureId); return { id: x.id, fid: x.flags.foundrykeeper.featureId }; });
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(id => game.scenes.getName("FK E2E Map Renamed").notes.get(id).delete(), n.id);
+    await ev(() => game.foundrykeeper.engine.start());
+    await idle();
+    const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
+    assert.ok(!feats.some(x => x.id === n.fid), "LK pin deleted");
+    assert.ok(!(await ev(fid => game.scenes.getName("FK E2E Map Renamed").notes.some(x => x.flags.foundrykeeper?.featureId === fid), n.fid)), "note not re-created");
+  });
+
   await step("scene-exclude: an excluded scene's notes and pins are left alone", async () => {
     await ev(() => game.scenes.getName("FK E2E Map Renamed").setFlag("foundrykeeper", "exclude", true));
     await idle();

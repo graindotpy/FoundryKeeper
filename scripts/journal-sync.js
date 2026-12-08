@@ -799,8 +799,10 @@ export class JournalSync {
     const rid = flag(page.parent, "resourceId"), did = flag(page, "documentId");
     if (!rid || !did) return;
     if (page.name !== flag(page, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
-      await this.client.updateDocument(rid, did, { name: page.name.slice(0, 500) || "Page" });
-      await page.update({ [`flags.${MODULE_ID}.name`]: page.name }, syncOpt());
+      const sent = page.name; // the baseline is the name actually sent; a rename meanwhile stays pending
+      await this.client.updateDocument(rid, did, { name: sent.slice(0, 500) || "Page" });
+      await page.update({ [`flags.${MODULE_ID}.name`]: sent }, syncOpt());
+      if (page.name !== sent) this.E.enqueue(`rename page "${page.name}"`, () => this.pushPageMeta(page));
     }
   }
 
@@ -830,13 +832,15 @@ export class JournalSync {
       return;
     }
     const update = {};
+    let sentName = null;
     if (doc.name !== flag(doc, "name") && this.E.canPatch("renaming LegendKeeper pages")) {
-      await this.client.updateResource(rid, { name: doc.name });
-      update[`flags.${MODULE_ID}.name`] = doc.name;
+      sentName = doc.name; // the baseline is the name actually sent; a rename meanwhile stays pending
+      await this.client.updateResource(rid, { name: sentName });
+      update[`flags.${MODULE_ID}.name`] = sentName;
       // keep a container folder and its content entry in step
       const twin = doc.documentName === "Folder" ? game.journal.find(e => flag(e, "resourceId") === rid)
         : game.folders.find(f => f.type === "JournalEntry" && flag(f, "resourceId") === rid);
-      if (twin && twin.name !== doc.name) await twin.update({ name: doc.name, [`flags.${MODULE_ID}.name`]: doc.name }, syncOpt());
+      if (twin && twin.name !== sentName) await twin.update({ name: sentName, [`flags.${MODULE_ID}.name`]: sentName }, syncOpt());
     }
     const parent = await this.parentResourceFor(doc);
     if (parent !== undefined && parent !== (flag(doc, "parentId") ?? null) && parent !== rid) {
@@ -844,6 +848,7 @@ export class JournalSync {
       update[`flags.${MODULE_ID}.parentId`] = parent;
     }
     if (Object.keys(update).length) await doc.update(update, syncOpt());
+    if (sentName !== null && doc.name !== sentName) this.E.enqueue(`update "${doc.name}"`, () => this.pushMeta(doc));
   }
 
   async pushDelete(docData, kind) {
