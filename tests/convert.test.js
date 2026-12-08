@@ -93,7 +93,7 @@ test("Foundry-authored HTML converts sensibly", () => {
   assert.deepEqual(b[1].content, [{ text: "The " }, { text: "Prancing", bold: true }, { text: " " }, { text: "Pony", italic: true },
     { text: " & co." }, { break: true }, { text: "Line two" }]);
   assert.deepEqual(b[2].content[1], { mention: { resourceId: "synced01", documentId: "doc00001", text: "Bob's page" } });
-  assert.equal(b[2].content[2].text, " and Goblin");
+  assert.equal(b[2].content[2].text, " and @UUID[Actor.xyz]{Goblin}", "unresolvable links are kept verbatim");
   assert.equal(b[3].children[1].children[1].kind, "bulletList");
   assert.equal(b[5].url, "worlds/test/map.webp");
   assert.equal(b[6].content[0].text, "loose text");
@@ -110,6 +110,53 @@ test("inline icons survive a round trip", () => {
   assert.deepEqual(htmlToBlocks(html, ctx)[0].content, blocks[0].content);
   // after Foundry's editor drops the empty <i>
   assert.deepEqual(htmlToBlocks(html.replace(/<i[^>]*><\/i>/, ""), ctx)[0].content, blocks[0].content);
+});
+
+test("secrets inside tables and list items stay secret (lifted out, never flattened)", () => {
+  const html = `<table><tbody><tr><td><p>Open</p><section class="secret" id="secret-a1"><p>GM table note</p></section></td></tr></tbody></table>
+    <ul><li><p>Item</p><section class="secret"><p>GM list note</p></section></li></ul>`;
+  const b = htmlToBlocks(html, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["table", "secret", "bulletList", "secret"]);
+  const visible = JSON.stringify([b[0], b[2]]);
+  assert.ok(!visible.includes("GM table note") && !visible.includes("GM list note"), "no secret text outside secret blocks");
+  assert.equal(b[1].children[0].content[0].text, "GM table note");
+});
+
+test("secrets inside task items stay secret", () => {
+  const b = htmlToBlocks(`<ul><li>\u2610 Riddle <section class="secret"><p>GM-only answer</p></section></li><li>\u2611 Done</li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["taskList", "secret"]);
+  assert.ok(!JSON.stringify(b[0]).includes("GM-only answer"));
+  assert.equal(b[1].children[0].content[0].text, "GM-only answer");
+});
+
+test("task items keep extra paragraphs and nested content", () => {
+  const b = htmlToBlocks(`<ul class="fk-tasks"><li><p>\u2610 Investigate</p><p>Supporting details</p><ul><li><p>sub</p></li></ul></li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["taskList", "bulletList"]);
+  assert.deepEqual(b[0].children[0].content, [{ text: "Investigate" }, { break: true }, { text: "Supporting details" }]);
+});
+
+test("removing an HTML-expressible property isn't undone by the cache", () => {
+  const blocks = [{ id: "p1", kind: "paragraph", align: "center", background: "#112233", content: [{ text: "x" }] },
+    { id: "t", kind: "table", children: [{ id: "r", kind: "tableRow", children: [{ id: "c", kind: "tableCell", colspan: 2, children: [{ id: "cp", kind: "paragraph", content: [{ text: "y" }] }] }] }] }];
+  const html = blocksToHtml(blocks, ctx).replace(' style="text-align: center"', "").replace(' colspan="2"', "");
+  const back = htmlToBlocks(html, { ...ctx, cache: indexBlocks(blocks) });
+  assert.equal(back[0].align, undefined);
+  assert.equal(back[0].background, "#112233", "non-HTML properties still kept");
+  assert.equal(back[1].children[0].children[0].colspan, undefined);
+});
+
+test("images and code inside list items are kept (lifted after the list)", () => {
+  const b = htmlToBlocks(`<ul><li>Clue<img src="clue.png"></li><li><p>Run</p><pre><code>x()</code></pre></li></ul>`, ctx);
+  assert.deepEqual(b.map(x => x.kind), ["bulletList", "image", "code"]);
+  assert.equal(b[1].url, "clue.png");
+  assert.equal(b[2].text, "x()");
+});
+
+test("custom labels on unsynced mentions survive; default labels stay implicit", () => {
+  const blocks = [{ kind: "paragraph", content: [{ mention: { resourceId: "other001", text: "the old mill" } }, { text: " and " }, { mention: { resourceId: "other002", name: "Bob" } }] }];
+  const back = htmlToBlocks(blocksToHtml(blocks, ctx), ctx);
+  assert.deepEqual(back[0].content[0], { mention: { resourceId: "other001", text: "the old mill" } });
+  assert.deepEqual(back[0].content[2], { mention: { resourceId: "other002" } });
 });
 
 test("normaliseRuns merges and strips like LK", () => {

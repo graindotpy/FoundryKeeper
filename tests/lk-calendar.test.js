@@ -91,3 +91,15 @@ test("format tokens", () => {
   const half = new LKCalendar({ ...BUILT_IN.gregorian, halfClock: false });
   assert.equal(half.formatWith("HH:mm", min), "18:05");
 });
+
+test("a month that skips a year is rejected rather than replaced", () => {
+  const cal = new LKCalendar({ ...BUILT_IN.eberron, months: [
+    { id: "a", name: "First", isIntercalary: false, length: 10, interval: 1, offset: 0 },
+    { id: "b", name: "Leap", isIntercalary: false, length: 5, interval: 2, offset: 0 },
+    { id: "c", name: "Last", isIntercalary: false, length: 10, interval: 1, offset: 0 },
+  ] });
+  assert.equal(cal.daysInYear(2), 25);
+  assert.equal(cal.daysInYear(3), 20);
+  assert.equal(cal.fromMinutes(cal.toMinutes({ year: 3, monthIndex: 2, day: 1 })).monthName, "Last");
+  assert.throws(() => cal.toMinutes({ year: 3, monthIndex: 1, day: 1 }), RangeError);
+});

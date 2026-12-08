@@ -26,13 +26,18 @@ export const MARKER_NAME = "Current date";
 const MARKER_COLOR = "#D97706";
 const SECONDS_PER_MINUTE = 60;
 
+export const minutesFromWorldTime = seconds => Math.floor(Number(seconds) / SECONDS_PER_MINUTE);
+/** Seconds past the minute, 0-59 also before the epoch (where `%` would go negative). */
+const secondsInMinute = seconds => seconds - minutesFromWorldTime(seconds) * SECONDS_PER_MINUTE;
+
 let current = null; // LKCalendar for the linked calendar, or null
 
 const cget = key => game.settings.get(MODULE_ID, key);
 const cset = (key, value) => game.settings.set(MODULE_ID, key, value);
 
 export function parseTimeline(value) {
-  const [resourceId, documentId] = String(value ?? "").split("/");
+  // "resourceId/documentId@linkedAt": the suffix makes every new link distinct, even to the same timeline
+  const [resourceId, documentId] = String(value ?? "").split("@")[0].split("/");
   return resourceId && documentId ? { resourceId, documentId } : null;
 }
 
@@ -80,7 +85,7 @@ function makeCalendarClass(lk) {
       const minutes = lk.toMinutes({
         year: year ?? now.year, monthIndex: month ?? now.monthIndex, day: day ?? now.day, hour: now.hour, minute: now.minute,
       });
-      await game.time.set(minutes * SECONDS_PER_MINUTE + (game.time.worldTime % SECONDS_PER_MINUTE));
+      await game.time.set(minutes * SECONDS_PER_MINUTE + secondsInMinute(game.time.worldTime));
     }
 
     isLeapYear(year) { return lk.isLeapYear(year + lk.firstYear); }
@@ -186,7 +191,7 @@ export function registerCalendarSettings() {
 
 // ------------------------------------------------------------------ the public API
 
-export const minutesFromWorldTime = seconds => Math.floor(Number(seconds) / SECONDS_PER_MINUTE);
+
 
 /** `game.foundrykeeper.calendar`: in-game dates in LegendKeeper's terms, for other features and macros. */
 export const calendarApi = {
@@ -226,16 +231,19 @@ export class CalendarSync {
   async reconcile() {
     const tl = this.linked;
     if (!tl) return;
+    const key = cget(CS.timeline);
     const st = (this.E.state.calendar ??= {});
-    if (st.timeline !== `${tl.resourceId}/${tl.documentId}`) {
-      // newly linked (or re-linked elsewhere): forget the old marker
-      Object.assign(st, { timeline: `${tl.resourceId}/${tl.documentId}`, eventId: null, laneId: null, minutes: null });
+    if (st.timeline !== key) {
+      // a new link (even to the same timeline after an unlink): start over as on a first link
+      Object.assign(st, { timeline: key, eventId: null, laneId: null, minutes: null });
     }
+    // the link can change (unlink, another timeline) while a request is in flight: re-check after each
+    const live = () => cget(CS.timeline) === key && !!current;
     const doc = await this.timelineDocument(tl);
-    if (!doc) return;
-    await this.refreshSpec(doc.calendarId || "gregorian");
-    if (!current) return;
-    await this.reconcileDate(tl, st);
+    if (!doc || !live()) return;
+    await this.refreshSpec(doc.calendarId || "gregorian", live);
+    if (!live()) return;
+    await this.reconcileDate(tl, st, live);
     await this.E.saveState();
   }
 
@@ -256,22 +264,26 @@ export class CalendarSync {
   }
 
   /** Store the timeline's calendar in the world setting when it changed (every client rebuilds its calendar). */
-  async refreshSpec(calendarId) {
+  async refreshSpec(calendarId, live = () => true) {
     const saved = cget(CS.spec);
     const res = await this.client.get(this.client.p("/calendars"));
     const spec = (res.data ?? []).find(c => c.id === calendarId) ?? (res.data ?? []).find(c => c.id === "gregorian");
     if (!spec) throw new Error(`LegendKeeper calendar ${calendarId} not found`);
     if (saved?.id === spec.id && saved?.version === spec.version) return;
+    if (!live()) return; // relinked meanwhile: this calendar is no longer the world's
     await cset(CS.spec, spec);
     this.E.log(`calendar: using LegendKeeper calendar "${spec.name}"`);
   }
 
-  async reconcileDate(tl, st) {
-    const foundryMinutes = minutesFromWorldTime(game.time.worldTime);
+  async reconcileDate(tl, st, live = () => true) {
     let event = st.eventId ? await this.getEvent(tl, st.eventId) : null;
-    if (!event) {
-      // first link, or the marker was deleted in LK: adopt an existing marker if there is one
-      event = await this.findMarker(tl);
+    // first link, or the marker was deleted in LK: adopt an existing marker if there is one
+    const adopted = !event;
+    if (adopted && live()) event = await this.findMarker(tl);
+    if (!live()) return;
+    // read Foundry's time only now, after the lookups, so a change made meanwhile is not missed
+    const foundryMinutes = minutesFromWorldTime(game.time.worldTime);
+    if (adopted) {
       if (event) {
         st.eventId = event.id; st.laneId = event.laneId;
         if (st.minutes === null || st.minutes === undefined || st.minutes === foundryMinutes) {
@@ -281,8 +293,8 @@ export class CalendarSync {
         }
         // Foundry moved on while the marker was missing: Foundry wins
       }
-      st.minutes = foundryMinutes;
       await this.pushMarker(tl, st, foundryMinutes, event);
+      st.minutes = foundryMinutes; // only once LegendKeeper has it, so a failed push is retried
       return;
     }
     st.laneId = event.laneId;
@@ -293,8 +305,8 @@ export class CalendarSync {
       st.minutes = event.start;
     } else if (foundryChanged) {
       if (lkChanged) this.E.log(`calendar: the date changed in both places; keeping Foundry's (${current.formatDate(foundryMinutes, "time")})`);
-      st.minutes = foundryMinutes;
       await this.pushMarker(tl, st, foundryMinutes, event);
+      st.minutes = foundryMinutes;
     }
   }
 
@@ -326,7 +338,7 @@ export class CalendarSync {
     const lanes = await this.lanes(tl);
     if (st.laneId && lanes.some(l => l.id === st.laneId)) return st.laneId;
     if (lanes.length) return lanes[0].id;
-    const lane = await this.client.post(this.client.p(`/resources/${tl.resourceId}/docs/${tl.documentId}/lanes`), { name: "Campaign", size: "sm" });
+    const lane = await this.client.post(this.client.p(`/resources/${tl.resourceId}/docs/${tl.documentId}/lanes`), { name: "Campaign", rank: "a0", size: "sm" });
     return lane.id;
   }
 
@@ -342,12 +354,12 @@ export class CalendarSync {
         laneId, type: "event", name: existing?.name ?? MARKER_NAME, start: minutes, detail: 4,
         color: existing?.color ?? MARKER_COLOR, showOnCalendar: true,
       });
-      if (existing) {
-        try { await this.client.del(this.client.p(`${base}/${existing.id}`)); }
-        catch (err) { if (!(err instanceof LKError && err.status === 404)) throw err; }
-      }
       st.eventId = created.id;
       st.laneId = created.laneId;
+      if (existing) {
+        try { await this.client.del(this.client.p(`${base}/${existing.id}`)); }
+        catch (err) { if (!(err instanceof LKError && err.status === 404)) this.E.warn(`calendar: could not delete the old "${existing.name}" event`, err); }
+      }
     }
     this.E.log(`calendar: LegendKeeper date set to ${current.formatDate(minutes, "time")}`);
   }
@@ -355,7 +367,7 @@ export class CalendarSync {
   async setFoundryTime(minutes, from) {
     const seconds = minutes * SECONDS_PER_MINUTE;
     // keep the seconds within the minute Foundry already had
-    const keep = game.time.worldTime - minutesFromWorldTime(game.time.worldTime) * SECONDS_PER_MINUTE;
+    const keep = secondsInMinute(game.time.worldTime);
     await game.time.set(seconds + keep, { [MODULE_ID]: true });
     this.E.log(`calendar: Foundry date set from ${from} to ${current.formatDate(minutes, "time")}`);
   }
@@ -380,9 +392,9 @@ export class CalendarSync {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** Create a new LK page holding a timeline on `calendarId`. Returns { resourceId, documentId }. */
-  async createTimeline(client, name, calendarId) {
-    const r = await client.createResource({ name, iconGlyph: "calendar-days", documents: [{ type: "time", name: "Timeline", calendarId }] });
+  /** Create a new LK page (under `parentId`, or at the root) holding a timeline on `calendarId`. Returns { resourceId, documentId }. */
+  async createTimeline(client, name, calendarId, parentId) {
+    const r = await client.createResource({ name, ...(parentId ? { parentId } : {}), iconGlyph: "calendar-days", documents: [{ type: "time", name: "Timeline", calendarId }] });
     const doc = (r.documents ?? []).find(d => d.type === "time") ?? (r.documents ?? [])[0];
     return { resourceId: r.id, documentId: doc.id };
   }
@@ -391,6 +403,7 @@ export class CalendarSync {
   async link(timeline, client = this.client) {
     if (!timeline) {
       await cset(CS.timeline, "");
+      if (this.E.state.calendar) this.E.state.calendar = {};
       return;
     }
     const { resourceId, documentId } = timeline;
@@ -400,8 +413,22 @@ export class CalendarSync {
     const calendars = (await client.get(client.p("/calendars"))).data ?? [];
     const spec = calendars.find(c => c.id === (doc.calendarId || "gregorian")) ?? calendars.find(c => c.id === "gregorian");
     await cset(CS.spec, spec);
-    await cset(CS.timeline, `${resourceId}/${documentId}`);
+    await cset(CS.timeline, `${resourceId}/${documentId}@${Date.now().toString(36)}`);
     if (this.E.running) this.E.enqueue("calendar sync", () => this.reconcile());
+  }
+
+  /**
+   * The world's LegendKeeper project changed: keep the calendar link only if its timeline exists in
+   * the new project, otherwise unlink (Foundry goes back to the system's calendar).
+   */
+  async onProjectChange() {
+    const tl = this.linked;
+    if (!tl) return;
+    try { await this.client.getResource(tl.resourceId); return; }
+    catch (err) { if (!(err instanceof LKError && (err.status === 404 || err.status === 403))) throw err; }
+    if (this.E.state.calendar) this.E.state.calendar = {};
+    await this.link(null);
+    this.E.log("calendar: unlinked, because the linked timeline is not in the new LegendKeeper project");
   }
 
   registerHooks() {

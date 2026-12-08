@@ -55,6 +55,7 @@ function init() {
     /** Pull/push one journal entry straight away. */
     syncEntry(entry) {
       if (!engine.running) return this.syncNow();
+      if (!game.settings.get(MODULE_ID, "syncJournals")) return ui.notifications.warn("FoundryKeeper: journal sync is turned off in the settings.");
       return engine.enqueue(`sync "${entry.name}"`, async () => {
         if (!flag(entry, "resourceId")) return engine.journals.pushEntryCreate(entry);
         const ctx = engine.journals.converterContext();

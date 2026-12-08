@@ -3,11 +3,12 @@
  *
  * The tab is served this checkout's module scripts (Playwright route on /modules/foundrykeeper/),
  * so the shared module folder is never touched. Only the calendar part of the sync runs: the
- * test marks the engine as running without starting its poll timer or journal sync.
+ * test never saves the API key in the browser and disables leader election in its tab, then marks
+ * the engine as running without its poll timer, so no journal or map sync can run from it.
  * Everything it creates is named "calendar-sync test..." and removed at the end; the world time
  * and calendar settings are restored.
  *
- * Env: CDP_URL, FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE, LK_KEY_FILE, LK_PROJECT,
+ * Env: CDP_URL (optional: without it a local headless Chromium is launched, CHROMIUM_PATH optional), FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
  *      RELAY_URL (optional), SHOT (optional path for a screenshot of the calendar window)
  */
 import { chromium } from "playwright-core";
@@ -20,7 +21,7 @@ import { LKCalendar } from "../../scripts/lk-calendar.js";
 const env = k => { const v = process.env[k]; if (!v) throw new Error(`set ${k}`); return v; };
 const FOUNDRY = env("FOUNDRY_URL"), WORLD = env("FOUNDRY_WORLD"), PROJECT = env("LK_PROJECT");
 const KEY = readFileSync(env("LK_KEY_FILE"), "utf8").trim();
-const PW = readFileSync(env("FOUNDRY_PW_FILE"), "utf8").trim();
+const PW = process.env.FOUNDRY_PW_FILE ? readFileSync(process.env.FOUNDRY_PW_FILE, "utf8").trim() : ""; // extra test GMs have no password
 const RELAY = process.env.RELAY_URL ?? "";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -40,8 +41,10 @@ const projects = await (await fetch("https://www.legendkeeper.com/api/v3/project
 if (projects.data.length !== 1 || projects.data[0].id !== PROJECT) throw new Error("the LK key must reach exactly the scratch project");
 const calendars = (await lk("GET", "/calendars")).data;
 
-const browser = await chromium.connectOverCDP(env("CDP_URL"));
-const context = browser.contexts()[0];
+// CDP_URL: drive an existing browser; otherwise launch a local headless Chromium (CHROMIUM_PATH optional)
+const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL)
+  : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const context = process.env.CDP_URL ? browser.contexts()[0] : await browser.newContext({ viewport: { width: 1600, height: 1000 } });
 const page = await context.newPage();
 // serve this checkout's module code to this tab only
 await page.route(/\/modules\/foundrykeeper\/(scripts|styles|lang)\/.*/, async route => {
@@ -77,11 +80,15 @@ async function login() {
 async function arm(relay = RELAY) {
   await ev(async ({ key, project, relay }) => {
     const E = game.foundrykeeper.engine;
-    if (game.settings.get("foundrykeeper", "apiKey") !== key) await game.settings.set("foundrykeeper", "apiKey", key);
-    if (game.settings.get("foundrykeeper", "projectId") !== project) throw new Error("the world is linked to another LK project");
+    // The key is NOT saved in the browser's settings: that would make this client a candidate sync leader
+    // and could start a full journal sync. The calendar part only needs this client object.
+    E.refresh = async () => {}; // and never let leader election start the full sync in this tab
+    // the calendar sync only uses this client, so the world's own sync settings are left alone
     E.stop?.();
     E.client = new (E.makeClient().constructor)({ apiKey: key, projectId: project, relayUrl: relay || null });
-    E.state = foundry.utils.deepClone(game.settings.get("foundrykeeper", "state") ?? {});
+    // keep the test's own bookkeeping across re-arms (saveState is disabled, so the world setting lacks it)
+    if (!E._calendarTestArmed) E.state = foundry.utils.deepClone(game.settings.get("foundrykeeper", "state") ?? {});
+    E._calendarTestArmed = true;
     E.saveState = async () => {}; // never overwrite the world's shared sync state from this test
     E.running = true;
   }, { key: KEY, project: PROJECT, relay });
@@ -92,7 +99,7 @@ const marker = async (tl) => {
   return st?.eventId ? lk("GET", `/resources/${tl.resourceId}/docs/${tl.documentId}/events/${st.eventId}`) : null;
 };
 
-let tl = null, original = null;
+let tl = null, original = null, root = null;
 try {
   await login();
   original = await ev(() => ({ time: game.time.worldTime, spec: game.settings.get("foundrykeeper", "calendarSpec"), timeline: game.settings.get("foundrykeeper", "calendarTimeline"), calendar: CONFIG.time.worldCalendarConfig.name }));
@@ -101,12 +108,13 @@ try {
   await arm();
 
   await step("link: a new Harptos timeline becomes the world calendar", async () => {
-    tl = await ev(async () => {
+    root = (await lk("POST", "/resources", { name: "calendar-sync test" })).id; // keep test data under our own root page
+    tl = await ev(async (parentId) => {
       const E = game.foundrykeeper.engine;
-      const t = await E.calendar.createTimeline(E.client, "calendar-sync test: Campaign timeline", "harptos");
+      const t = await E.calendar.createTimeline(E.client, "calendar-sync test: Campaign timeline", "harptos", parentId);
       await E.calendar.link(t, E.client);
       return t;
-    });
+    }, root);
     await idle();
     const s = await ev(() => ({ name: CONFIG.time.worldCalendarConfig.name, cls: game.time.calendar.constructor.name, id: game.foundrykeeper.calendar.calendarId, months: game.time.calendar.months.values.length, dnd5e: game.time.calendar instanceof (globalThis.dnd5e?.dataModels?.calendar?.CalendarData5e ?? Object) }));
     assert.deepEqual(s, { name: "Harptos", cls: "LegendKeeperCalendarData", id: "harptos", months: 17, dnd5e: true });
@@ -206,7 +214,8 @@ try {
 
   await step("reload: the LegendKeeper calendar is the world calendar from startup", async () => {
     const before = await ev(() => game.time.worldTime);
-    await page.reload({ waitUntil: "domcontentloaded" });
+    const st = await ev(() => game.foundrykeeper.engine.state);
+    await page.reload({ waitUntil: "commit", timeout: 120000 });
     await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper?.calendar, null, { timeout: 180000 });
     const s = await ev(() => ({ cls: game.time.calendar.constructor.name, name: game.time.calendar.name, t: game.time.worldTime, c: game.time.components, now: game.foundrykeeper.calendar.now() }));
     assert.equal(s.cls, "LegendKeeperCalendarData");
@@ -214,6 +223,7 @@ try {
     assert.equal(s.t, before);
     assert.equal(s.now, Math.floor(before / 60));
     await arm();
+    await ev(st => { game.foundrykeeper.engine.state = st; }, st);
   });
 
   await step("ui: the calendar window renders", async () => {
@@ -228,6 +238,10 @@ try {
 } finally {
   // restore: unlink, world time back, delete the test timeline
   try {
+    if (original && !(await ev(() => !!globalThis.game?.ready).catch(() => false))) {
+      console.log("page has no game: logging in again to restore");
+      await login();
+    }
     if (original) {
       await ev(async (o) => {
         const E = game.foundrykeeper.engine;
@@ -240,7 +254,7 @@ try {
       console.log(`restored: calendar ${after.name}, world time ${after.t}`);
     }
   } catch (e) { console.log("restore failed:", e.message); }
-  if (tl) await lk("DELETE", `/resources/${tl.resourceId}?cascade=true`).then(() => console.log("deleted the test timeline")).catch(e => console.log("cleanup failed:", e.message));
+  if (root) await lk("DELETE", `/resources/${root}?cascade=true`).then(() => console.log("deleted the test timeline")).catch(e => console.log("cleanup failed:", e.message));
   await page.close();
   await browser.close();
 }

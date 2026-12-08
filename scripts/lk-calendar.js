@@ -148,6 +148,7 @@ export class LKCalendar {
     year = Math.trunc(Number(year ?? this.firstYear));
     const months = this.monthsOfYear(year);
     let mo = monthOrdinal != null ? Math.trunc(monthOrdinal) - 1 : months.findIndex(m => m.index === monthIndex);
+    if (mo < 0 && monthOrdinal == null && monthIndex != null) throw new RangeError(`${this.months[monthIndex]?.name ?? `month ${monthIndex}`} does not occur in year ${year}`);
     if (mo < 0) mo = 0;
     let days = this.yearStartDay(year);
     for (let i = 0; i < Math.min(mo, months.length); i++) days += months[i].length;
