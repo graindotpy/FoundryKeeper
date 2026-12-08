@@ -8,10 +8,10 @@
  * Everything it creates is named "calendar-sync test..." and removed at the end; the world time
  * and calendar settings are restored.
  *
- * Env: CDP_URL (optional: without it a local headless Chromium is launched, CHROMIUM_PATH optional), FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
+ * Env: CDP_URL (optional: without it a local headless Chromium is launched, CHROMIUM_PATH optional; BROWSER_CHANNEL=chrome uses installed Chrome and its GPU), FOUNDRY_URL, FOUNDRY_WORLD, FOUNDRY_USER, FOUNDRY_PW_FILE (optional), LK_KEY_FILE, LK_PROJECT,
  *      RELAY_URL (optional), SHOT (optional path for a screenshot of the calendar window)
  */
-import { chromium } from "playwright-core";
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright-core");
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -43,6 +43,7 @@ const calendars = (await lk("GET", "/calendars")).data;
 
 // CDP_URL: drive an existing browser; otherwise launch a local headless Chromium (CHROMIUM_PATH optional)
 const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL)
+  : process.env.BROWSER_CHANNEL ? await chromium.launch({ channel: process.env.BROWSER_CHANNEL, args: ["--enable-gpu", "--ignore-gpu-blocklist"] })
   : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const context = process.env.CDP_URL ? browser.contexts()[0] : await browser.newContext({ viewport: { width: 1600, height: 1000 } });
 const page = await context.newPage();
