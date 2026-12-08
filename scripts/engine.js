@@ -360,7 +360,7 @@ export class SyncEngine {
     });
     Hooks.on("createJournalEntryPage", (page, options) => {
       if (!guard(options) || !get(S.syncJournals) || page.type !== "text") return;
-      if (!flag(page.parent, "resourceId")) return; // the entry create carries its pages
+      if (!flag(page.parent, "resourceId") || !J.inFoundryScope(page.parent)) return; // the entry create carries its pages
       this.debounce(`page:${page.uuid}`, 1500, `create page "${page.name}"`, () => J.pushPageCreate(page));
     });
     Hooks.on("updateJournalEntryPage", (page, changes, options) => {
@@ -426,7 +426,8 @@ export class SyncEngine {
     // Opening a synced entry pulls its latest LK content straight away.
     const onOpen = (app) => {
       const entry = app.document ?? app.object;
-      if (!this.running || entry?.documentName !== "JournalEntry" || !flag(entry, "resourceId")) return;
+      if (!this.running || !get(S.syncJournals) || entry?.documentName !== "JournalEntry" || !flag(entry, "resourceId")) return;
+      if (!this.journals.inFoundryScope(entry)) return;
       const last = this._opened?.get(entry.id) ?? 0;
       if (Date.now() - last < 10000) return;
       (this._opened ??= new Map()).set(entry.id, Date.now());

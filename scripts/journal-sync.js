@@ -771,7 +771,7 @@ export class JournalSync {
 
   async pushPageCreate(page) {
     const entry = page.parent;
-    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude")) return;
+    if (page.type !== "text" || flag(page, "documentId") || flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId");
     if (!rid) return this.pushEntryCreate(entry);
     const ctx = this.converterContext();

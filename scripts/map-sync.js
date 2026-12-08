@@ -102,11 +102,13 @@ export class MapSync {
       await scene.update({ [`flags.${MODULE_ID}.name`]: scene.name }, syncOpt());
     }
     if (scene.background.src !== flag(scene, "bgSrc") && this.E.canPatch("setting LegendKeeper map images")) {
-      const asset = await this.E.uploadFromFoundry(scene.background.src, `${scene.name} (Foundry scene)`);
+      // record the source actually uploaded, so a change made meanwhile is still seen as pending
+      const src = scene.background.src;
+      const asset = await this.E.uploadFromFoundry(src, `${scene.name} (Foundry scene)`);
       const doc = await this.client.updateDocument(resourceId, documentId, { mapImage: { assetId: asset.id } });
       const mi = doc.mapImage;
       await scene.update({
-        [`flags.${MODULE_ID}.bgSrc`]: scene.background.src,
+        [`flags.${MODULE_ID}.bgSrc`]: src,
         [`flags.${MODULE_ID}.mapImage`]: { width: mi.width, height: mi.height, bounds: mi.bounds, url: mi.url },
       }, syncOpt());
       this.E.log(`uploaded the background of "${scene.name}" to its LegendKeeper map`);
