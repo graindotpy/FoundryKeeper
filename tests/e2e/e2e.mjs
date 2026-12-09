@@ -650,6 +650,59 @@ try {
     assert.match(blocks.text, /@UUID\[Actor\.notARealActor1\]\{Goblin\}/, "LK holds the link text");
   });
 
+  await step("late-links: links to pages that reach the other side later become real links", async () => {
+    const P = "FK E2E Late";
+    const blocksOf = async name => { const e = await entryByName(name); return (await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`)).blocks; };
+    const mentionIn = blocks => blocks.flatMap(b => b.content ?? []).find(r => r.mention)?.mention;
+    try {
+      // 1. first push: A links to B's page but is sent first, before B has an LK page
+      await ev(() => game.foundrykeeper.engine.stop());
+      await ev(async P => {
+        const folder = await Folder.create({ name: `${P} Folder`, type: "JournalEntry", folder: window.FK_ROOT, sorting: "m" });
+        const b = await JournalEntry.create({ name: `${P} B`, folder: folder.id, sort: 200, pages: [{ name: "Main", type: "text", text: { content: "<p>Lord of bones.</p>" } }] });
+        await JournalEntry.create({ name: `${P} A`, folder: folder.id, sort: 100, pages: [{ name: "Main", type: "text", text: { content: `<p>Ask @UUID[${b.pages.contents[0].uuid}]{Lord Marrowgar's} herald.</p>` } }] });
+      }, P);
+      await ev(() => game.foundrykeeper.engine.start());
+      await idle(240000);
+      const b = await entryByName(`${P} B`);
+      assert.deepEqual(mentionIn(await blocksOf(`${P} A`)), { resourceId: b.flags.resourceId, documentId: b.pages[0].flags.documentId, text: "Lord Marrowgar's" }, "LK link after the first sync");
+      // 2. a page that LK already holds with the raw link text (as older versions left it) is repaired
+      const a = await entryByName(`${P} A`);
+      await lk("PUT", `/resources/${a.flags.resourceId}/docs/${a.pages[0].flags.documentId}/blocks`, { blocks: [
+        { kind: "paragraph", content: [{ text: `Ask @UUID[${b.uuid}.JournalEntryPage.${b.pages[0].id}]{Lord Marrowgar's} herald.` }] }] });
+      await syncNow(); // pulls the LK version
+      await syncNow(); // sends the link back as an LK link
+      assert.deepEqual(mentionIn(await blocksOf(`${P} A`)), { resourceId: b.flags.resourceId, documentId: b.pages[0].flags.documentId, text: "Lord Marrowgar's" }, "repaired in LK");
+      assert.match((await entryByName(`${P} A`)).pages[0].html, /@UUID\[JournalEntry\.[^\]]+\]\{Lord Marrowgar's\}/, "Foundry keeps the link");
+      // 3. an LK page linking to a page that isn't synced yet gets a LegendKeeper link, then a Foundry link once it is
+      const target = await lk("POST", "/resources", { parentId: LK_MAPS, name: `${P} Target`, documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Far away." }] }] }] });
+      await lk("POST", "/resources", { parentId: LK_ROOT, name: `${P} Linker`, documents: [{ type: "page", blocks: [{ kind: "paragraph", content: [{ text: "Go to " }, { mention: { resourceId: target.id } }, { text: "." }] }] }] });
+      await syncNow();
+      assert.match((await entryByName(`${P} Linker`)).pages[0].html, new RegExp(`data-lk-resource="${target.id}"`), "LegendKeeper link while the target isn't synced");
+      await lk("POST", `/resources/${target.id}/move`, { parentId: LK_ROOT });
+      await syncNow();
+      const t = await entryByName(`${P} Target`);
+      assert.ok(t, "target imported");
+      const linker = (await entryByName(`${P} Linker`)).pages[0];
+      assert.match(linker.html, new RegExp(`@UUID\\[${t.uuid.replace(/\./g, "\\.")}\\]\\{${P} Target\\}`), "Foundry link once the target is synced");
+      // 4. it settles
+      const before = await ev(() => game.foundrykeeper.engine.client.stats.writes);
+      await syncNow();
+      assert.equal(await ev(() => game.foundrykeeper.engine.client.stats.writes) - before, 0, "no LK writes once links are fixed");
+    } finally {
+      await ev(() => game.foundrykeeper.engine.running || game.foundrykeeper.engine.start());
+      await idle().catch(() => {});
+      const ids = await ev(P => [...game.folders.filter(x => x.name.startsWith(P)), ...game.journal.filter(x => x.name.startsWith(P))].map(d => d.flags.foundrykeeper?.resourceId).filter(Boolean), P);
+      for (const id of ids) await lk("DELETE", `/resources/${id}?cascade=true`).catch(() => {});
+      for (const r of [...(await lkList())].filter(r => r.name?.startsWith(P))) await lk("DELETE", `/resources/${r.id}?cascade=true`).catch(() => {});
+      await syncNow().catch(() => {});
+      await ev(async P => {
+        for (const e of game.journal.filter(x => x.name.startsWith(P))) await e.delete({ foundrykeeper: true });
+        for (const f of game.folders.filter(x => x.name.startsWith(P))) if (f.id && game.folders.has(f.id)) await f.delete({ foundrykeeper: true, deleteSubfolders: true, deleteContents: true });
+      }, P);
+    }
+  });
+
   await step("image-fail: an image that can't be uploaded stays in Foundry", async () => {
     await ev(() => JournalEntry.create({ folder: window.FK_ROOT, name: "FK E2E Broken Image", pages: [{ name: "Main", type: "text", text: { content: `<p>Map:</p><p><img src="https://example.invalid/nope.png"></p>` } }] }));
     await idle(180000);

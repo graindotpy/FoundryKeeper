@@ -233,7 +233,8 @@ function propertyRowHtml(r, ctx) {
  * @param {string} html Foundry journal page HTML
  * @param {object} ctx
  * @param {Map<string,object>|object} [ctx.cache] previous LK blocks indexed by id (see indexBlocks)
- * @param {(uuid:string)=>{resourceId:string, documentId?:string}|null} [ctx.resolveUuid]
+ * @param {(uuid:string, relative?:object)=>{resourceId:string, documentId?:string}|null} [ctx.resolveUuid]
+ * @param {object} [ctx.relative] the page being converted, for relative links such as @UUID[.pageId]
  * @param {typeof DOMParser} [ctx.DOMParser]
  * @returns {Array} LK blocks
  */
@@ -500,7 +501,7 @@ function textToRuns(text, marks, c) {
     if (m.index > last) runs.push({ ...marks, text: text.slice(last, m.index) });
     const uuid = m[1] ?? `${m[3]}.${m[4]}`;
     const label = m[2] ?? m[5];
-    const target = c.resolveUuid?.(uuid);
+    const target = c.resolveUuid?.(uuid, c.relative);
     if (target?.resourceId) {
       const mention = { resourceId: target.resourceId };
       if (target.documentId) mention.documentId = target.documentId;
@@ -518,6 +519,49 @@ function textToRuns(text, marks, c) {
   }
   if (last < text.length) runs.push({ ...marks, text: text.slice(last) });
   return runs;
+}
+
+/**
+ * How many Foundry links in LK blocks are still raw enricher text (their target had no LK page
+ * when the page was sent) but would now become LK mentions.
+ * @param {Array} blocks LK blocks
+ * @param {(uuid:string, relative?:object)=>{resourceId:string}|null} resolveUuid
+ * @param {object} [relative] the page the blocks belong to
+ */
+export function resolvableRawLinks(blocks, resolveUuid, relative) {
+  if (!resolveUuid) return 0;
+  let n = 0;
+  const re = new RegExp(ENRICHER.source, "g");
+  const walk = v => {
+    if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+    if (!v || typeof v !== "object") return;
+    if (typeof v.text === "string" && v.text.includes("@")) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(v.text))) if (resolveUuid(m[1] ?? `${m[3]}.${m[4]}`, relative)?.resourceId) n++;
+    }
+    for (const [k, x] of Object.entries(v)) if (k !== "text" && x && typeof x === "object") walk(x);
+  };
+  walk(blocks);
+  return n;
+}
+
+/**
+ * How many LegendKeeper links in Foundry HTML (pulled while their target wasn't in Foundry) now
+ * have a Foundry journal entry or page to point at instead.
+ * @param {string} html Foundry page HTML
+ * @param {(resourceId:string, documentId?:string)=>string|null} mentionUuid
+ */
+export function resolvableLkMentions(html, mentionUuid) {
+  if (!mentionUuid || !html || !html.includes("data-lk-resource")) return 0;
+  let n = 0;
+  const unq = s => s?.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  for (const [tag] of html.matchAll(/<a\b[^>]*\bdata-lk-resource\s*=\s*"[^"]*"[^>]*>/gi)) {
+    const rid = unq(/\bdata-lk-resource\s*=\s*"([^"]*)"/i.exec(tag)?.[1]);
+    const did = unq(/\bdata-lk-document\s*=\s*"([^"]*)"/i.exec(tag)?.[1]);
+    if (rid && mentionUuid(rid, did || undefined)) n++;
+  }
+  return n;
 }
 
 function cssColorToHex(v) {
@@ -578,7 +622,7 @@ function inlineRuns(el, marks, c, top = false) {
         // Foundry renders enriched content links as <a class="content-link" data-uuid=...>
         const uuid = el.getAttribute("data-uuid");
         if (uuid) {
-          const target = c.resolveUuid?.(uuid);
+          const target = c.resolveUuid?.(uuid, c.relative);
           if (target?.resourceId) return [{ mention: { resourceId: target.resourceId, ...(target.documentId ? { documentId: target.documentId } : {}), text: (el.textContent ?? "").trim() || undefined } }];
         }
         const href = el.getAttribute("href");
