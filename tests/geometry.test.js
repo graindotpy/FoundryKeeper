@@ -19,3 +19,16 @@ test("LK pos <-> Foundry scene point, with padding, scaling and offset", () => {
   const back = sceneToLkPos(pt, img, rect);
   assert.ok(samePos(back, [-96, 128], img));
 });
+
+test("fitLkImage leaves images LK can show alone and shrinks bigger ones to fit", async () => {
+  const { fitLkImage, LK_MAX_IMAGE_SIDE, LK_MAX_IMAGE_PIXELS } = await import("../scripts/geometry.js");
+  assert.equal(fitLkImage(7936, 11776), null);        // Light's Hammer: 93 MP, shows fine
+  assert.equal(fitLkImage(512, 384), null);
+  assert.equal(fitLkImage(undefined, 100), null);     // unknown size: leave it
+  const s = fitLkImage(13824, 11904);                 // The Lower Spire: 165 MP, LK shows nothing
+  assert.ok(s.width * s.height <= LK_MAX_IMAGE_PIXELS);
+  assert.ok(Math.abs(s.width / s.height - 13824 / 11904) < 0.001);
+  const w = fitLkImage(16000, 2000);                  // long and thin: the side limit wins
+  assert.equal(w.width, LK_MAX_IMAGE_SIDE);
+  assert.equal(w.height, 1536);
+});

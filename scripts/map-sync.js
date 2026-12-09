@@ -10,7 +10,7 @@
  * moving either one moves the other.
  */
 import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
-import { lkPosToScene, sceneToLkPos, samePos } from "./geometry.js";
+import { lkPosToScene, sceneToLkPos, samePos, fitLkImage } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isFeatureHidden } from "./pin-visibility.js";
 
@@ -105,7 +105,7 @@ export class MapSync {
       else await this.client.updateResource(resourceId, { name: sent });
       await scene.update({ [`flags.${MODULE_ID}.name`]: sent }, syncOpt());
     }
-    if (scene.background.src !== flag(scene, "bgSrc") && this.E.canPatch("setting LegendKeeper map images")) {
+    if (this.needsImage(scene) && this.E.canPatch("setting LegendKeeper map images")) {
       // record the source actually uploaded, so a change made meanwhile is still seen as pending
       const src = scene.background.src;
       const asset = await this.E.uploadFromFoundry(src, `${scene.name} (Foundry scene)`);
@@ -117,6 +117,17 @@ export class MapSync {
       }, syncOpt());
       this.E.log(`uploaded the background of "${scene.name}" to its LegendKeeper map`);
     }
+  }
+
+  /**
+   * The LK map needs (re-)uploading: the background changed, or the map was uploaded before
+   * FoundryKeeper shrank images too big for LK to show (LK then shows no map at all).
+   */
+  needsImage(scene) {
+    if (scene.background.src !== flag(scene, "bgSrc")) return true;
+    const mi = flag(scene, "mapImage");
+    if (flag(scene, "importedMap") || !mi || !fitLkImage(mi.width, mi.height)) return false;
+    return !this.E.state.assets?.[scene.background.src]?.unshrinkable;
   }
 
   async deleteScene(sceneData) {
@@ -161,7 +172,7 @@ export class MapSync {
     for (const scene of game.scenes) {
       if (!this.isSyncable(scene)) { this.forgetScene(scene.id); continue; } // excluded/out of scope: not ours to delete
       const f = flags(scene);
-      if (!f.resourceId || f.name !== scene.name || f.bgSrc !== scene.background.src) await this.pushScene(scene);
+      if (!f.resourceId || f.name !== scene.name || this.needsImage(scene)) await this.pushScene(scene);
       this.rememberScene(scene);
     }
   }

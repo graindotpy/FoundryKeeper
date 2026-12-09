@@ -11,6 +11,7 @@ import { LKClient, LKError } from "./lk-client.js";
 import { JournalSync } from "./journal-sync.js";
 import { MapSync } from "./map-sync.js";
 import { CalendarSync } from "./calendar-sync.js";
+import { fitLkImage } from "./geometry.js";
 
 const LK_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const LK_ASSET_HOST = /^https:\/\/assets\.legendkeeper\.com\//;
@@ -274,14 +275,25 @@ export class SyncEngine {
   async uploadFromFoundry(src, name) {
     this.state.assets ??= {};
     const cached = this.state.assets[src];
-    if (cached?.id) return cached;
+    // an earlier upload too big for LK to show is uploaded again, shrunk
+    if (cached?.id && (cached.unshrinkable || !fitLkImage(cached.width, cached.height))) return cached;
     const url = new URL(src, window.location.href).href;
     const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
     if (!res.ok) throw new Error(`fetching ${src} failed (${res.status})`);
     let blob = await res.blob();
     if (!LK_IMAGE_TYPES.has(blob.type)) blob = await toWebp(blob);
+    const shrunk = await shrinkForLk(blob);
+    if (shrunk?.blob) {
+      blob = shrunk.blob;
+      this.log(`shrank ${name} from ${shrunk.from} to ${shrunk.to} pixels so LegendKeeper can show it`);
+    }
     const asset = await this.client.uploadImage(blob, name);
     this.state.assets[src] = { id: asset.id, url: asset.url, width: asset.width, height: asset.height };
+    if (fitLkImage(asset.width, asset.height)) {
+      // couldn't shrink it (e.g. the browser ran out of memory decoding it): say so once, don't retry
+      this.state.assets[src].unshrinkable = true;
+      this.warn(`${name} is ${asset.width}×${asset.height} pixels, too big for LegendKeeper to show, and could not be shrunk; save a smaller copy`, shrunk?.error);
+    }
     await this.saveState();
     return this.state.assets[src];
   }
@@ -527,6 +539,28 @@ export class SyncEngine {
       if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}`) || "role" in changes) this.refresh();
     });
   }
+}
+
+/**
+ * Shrink an image LK accepts but can't show (see fitLkImage). Returns null when it already fits or
+ * can't be decoded, { blob, from, to } when shrunk, or { from, error } when shrinking failed.
+ */
+async function shrinkForLk(blob) {
+  let bmp;
+  try { bmp = await createImageBitmap(blob); } catch { return null; }
+  const fit = fitLkImage(bmp.width, bmp.height);
+  const from = `${bmp.width}×${bmp.height}`;
+  if (!fit) { bmp.close(); return null; }
+  try {
+    const canvas = new OffscreenCanvas(fit.width, fit.height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, fit.width, fit.height);
+    const out = await canvas.convertToBlob({ type: "image/webp", quality: 0.92 });
+    return { blob: out, from, to: `${fit.width}×${fit.height}` };
+  } catch (error) {
+    return { from, error };
+  } finally { bmp.close(); }
 }
 
 /** Re-encode an image Blob as WebP (for formats LK does not accept, e.g. AVIF or SVG). */
