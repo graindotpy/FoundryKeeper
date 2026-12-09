@@ -653,7 +653,8 @@ try {
   await step("late-links: links to pages that reach the other side later become real links", async () => {
     const P = "FK E2E Late";
     const blocksOf = async name => { const e = await entryByName(name); return (await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`)).blocks; };
-    const mentionIn = blocks => blocks.flatMap(b => b.content ?? []).find(r => r.mention)?.mention;
+    // LK adds the target's name to a mention it returns; compare what the sync sets
+    const mentionIn = blocks => { const m = blocks.flatMap(b => b.content ?? []).find(r => r.mention)?.mention; return m && { resourceId: m.resourceId, documentId: m.documentId, text: m.text }; };
     try {
       // 1. first push: A links to B's page but is sent first, before B has an LK page
       await ev(() => game.foundrykeeper.engine.stop());
