@@ -321,6 +321,8 @@ test("mergedOrder slots LK's new pages in after their LK neighbour", () => {
   assert.deepEqual(mergedOrder(["a", "b", "c", "L1", "L2"], ["L1", "a", "c", "L2", "b"], lkNew), ["L1", "a", "b", "c", "L2"]);
   assert.deepEqual(mergedOrder(["a", "b"], ["a", "L1", "L2", "b"], lkNew), ["a", "L1", "L2", "b"]);
   assert.deepEqual(mergedOrder(["a"], ["a"], lkNew), ["a"]);
+  // the two sides disagree about the Foundry pages: LK's new pages still keep LK's order
+  assert.deepEqual(mergedOrder(["F1", "F2"], ["F2", "L1", "F1", "L2"], lkNew), ["F1", "F2", "L1", "L2"]);
 });
 
 test("displaySorted lists folders shallow first and each folder's contents as Foundry shows them", () => {

@@ -101,7 +101,8 @@ export function orderDirection(sibs, { mode = "sync", policy = "lk" } = {}) {
 
 /**
  * One order for a folder whose pages are new on both sides: Foundry's order of everything Foundry
- * placed, with each page that is new from LK slotted in after the page LK has before it.
+ * placed, with each page that is new from LK slotted in after the page LK has before it (and
+ * after the LK page before it, so they stay in LK's order).
  * @param {T[]} fOrder  in Foundry's order
  * @param {T[]} lkOrder  the same items in LK's order
  * @param {(d: T) => boolean} lkNew  pages only LK has placed
@@ -109,9 +110,14 @@ export function orderDirection(sibs, { mode = "sync", policy = "lk" } = {}) {
  */
 export function mergedOrder(fOrder, lkOrder, lkNew) {
   const merged = fOrder.filter(d => !lkNew(d));
-  let prev = null;
+  // never before the previous LK page, so LK's new pages keep their own order even where Foundry
+  // and LK disagree about the pages between them
+  let prev = null, last = -1;
   for (const d of lkOrder) {
-    if (lkNew(d)) merged.splice(prev ? merged.indexOf(prev) + 1 : 0, 0, d);
+    if (lkNew(d)) {
+      last = Math.max(prev ? merged.indexOf(prev) + 1 : 0, last + 1);
+      merged.splice(last, 0, d);
+    }
     prev = d;
   }
   return merged;
