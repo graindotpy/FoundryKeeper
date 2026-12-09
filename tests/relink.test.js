@@ -4,6 +4,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { DOMParser } from "linkedom";
 import { JournalSync } from "../scripts/journal-sync.js";
+import { LKError } from "../scripts/lk-client.js";
 import { blocksToHtml, hashString, resolvableRawLinks, resolvableLkMentions } from "../scripts/convert.js";
 
 const M = "foundrykeeper";
@@ -57,7 +58,7 @@ function makeLk() {
     putBlocks: async (rid, did, blocks, version) => {
       calls.put++;
       const d = store.get(`${rid}/${did}`);
-      if (version !== undefined && version !== d.version) throw Object.assign(new Error("412"), { status: 412 });
+      if (version !== undefined && version !== d.version) throw new LKError(412, { code: "VERSION_MISMATCH" }, "PUT", "blocks");
       d.version++; d.blocks = structuredClone(blocks);
       return { version: d.version, blocks: structuredClone(d.blocks) };
     },
@@ -174,4 +175,29 @@ test("an LK link pulled before its target was in Foundry becomes a Foundry link,
   game.journal = [b2, makeEntry("B", "Bee", "rB", [])];
   await sync.relinkFoundry(b2.pages[0], sync.converterContext());
   assert.match(b2.pages[0].text.content, /data-lk-resource="rB"/);
+});
+
+test("an LK edit racing the relink push is pulled, not treated as a conflict", async () => {
+  const raw = [{ id: "b1", kind: "paragraph", content: [{ text: "Ask @UUID[JournalEntry.B]{Bee}." }] }];
+  const html = blocksToHtml(raw, {});
+  const a = makeEntry("A", "Alpha", "rA", [linkedPage("PA", "rA", "dA", raw, html)]);
+  game.journal = [a, makeEntry("B", "Bee", "rB", [])];
+  // LK changes right after the version check
+  const getBlocks = lk.client.getBlocks;
+  let first = true;
+  lk.client.getBlocks = async (rid, did) => {
+    const res = await getBlocks(rid, did);
+    if (first) { first = false; lk.store.set("rA/dA", { version: 9, blocks: [...structuredClone(raw), { id: "b2", kind: "paragraph", content: [{ text: "Racing LK edit." }] }] }); }
+    return res;
+  };
+  settings.conflictPolicy = "foundry";
+  try {
+    await sync.checkContent(0, sync.index(), sync.converterContext());
+  } finally { settings.conflictPolicy = "lk"; }
+  assert.equal(a.pages.length, 1, "no conflict copy");
+  assert.match(a.pages[0].text.content, /Racing LK edit/, "the LK edit is pulled");
+  assert.equal(lk.store.get("rA/dA").version, 9, "LK's edit is not overwritten");
+  await sync.checkContent(0, sync.index(), sync.converterContext());
+  assert.deepEqual(lk.store.get("rA/dA").blocks[0].content[1], { mention: { resourceId: "rB", text: "Bee" } });
+  assert.equal(lk.store.get("rA/dA").blocks[1].content[0].text, "Racing LK edit.");
 });

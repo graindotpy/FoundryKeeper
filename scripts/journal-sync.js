@@ -679,7 +679,7 @@ export class JournalSync {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
       // Foundry links LK got as raw text (their target wasn't in LK yet) are sent again as LK links.
       // Only when LK is unchanged: after an LK edit the pull comes first and the next check relinks.
-      if (this.rawLinksDue(page, ctx)) return this.pushPage(page, { ctx, lkVersion: lk.version });
+      if (this.rawLinksDue(page, ctx)) return this.pushPage(page, { ctx, lkVersion: lk.version, relink: true });
       return;
     }
     if (lkChanged && !foundryChanged) return this.applyLk(page, lk, ctx, { expectHtml: html });
@@ -805,7 +805,11 @@ export class JournalSync {
     return mapImageUrls(blocks, u => map.get(u) ?? null);
   }
 
-  async pushPage(page, { ctx, lkVersion, pushOnly = false } = {}) {
+  /**
+   * `relink`: a push only to turn raw links into LK links (Foundry's text is unchanged), so an LK
+   * edit that lands meanwhile is pulled rather than treated as a conflict; the next check relinks.
+   */
+  async pushPage(page, { ctx, lkVersion, pushOnly = false, relink = false } = {}) {
     const entry = page.parent;
     if (flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
@@ -829,6 +833,7 @@ export class JournalSync {
       if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
         if (pushOnly) { this.E.warn(`"${entry.name} / ${page.name}" changed in LegendKeeper meanwhile; not copied`); return; }
         const lk = await this.client.getBlocks(rid, did);
+        if (relink) return this.applyLk(page, lk, ctx, { expectHtml: html });
         return this.resolveConflict(page, lk, ctx);
       }
       throw err;
