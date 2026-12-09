@@ -147,7 +147,7 @@ Each logged event posts a GM-only chat card with a link to the timeline and a "R
 
 - LegendKeeper allows 300 API requests a minute per key (120 writes). The module paces itself under that. A large first import (hundreds of pages) takes a few minutes.
 - Only `text` journal pages sync both ways. Image, PDF and video pages go to LegendKeeper only, and PDFs and non-YouTube videos as links to Foundry.
-- Foundry always lists subfolders before entries, so page order is kept per kind: entries follow the LegendKeeper order of the entries and folders the order of the folders. Reordering in Foundry moves the page just after its previous entry (or folder) in LegendKeeper. A Foundry folder set to sort alphabetically still shows A–Z; set it to manual to see the LegendKeeper order (folders the sync creates start manual). The order of journal pages within one entry (LegendKeeper document tabs) isn't synced.
+- Foundry always lists subfolders before entries, so page order is kept per kind: entries follow the LegendKeeper order of the entries and folders the order of the folders. Reordering in Foundry moves the page just after its previous entry (or folder) in LegendKeeper. A Foundry folder set to sort alphabetically still shows A–Z; set it to manual to see the LegendKeeper order (folders the sync creates start manual). When existing Foundry content is sent to LegendKeeper for the first time, LegendKeeper takes the order Foundry shows (A–Z in an alphabetical folder). Pages that are new on both sides at once keep each side's order: Foundry's new pages go where Foundry has them and LegendKeeper's where LegendKeeper has them. The order of journal pages within one entry (LegendKeeper document tabs) isn't synced.
 
 ## Development
 
@@ -157,7 +157,7 @@ npm test                  # converter, coordinate and calendar unit tests (node:
 ./tools/deploy-local.sh   # copy into a Foundry Data/modules/foundrykeeper folder
 ```
 
-`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (37 checks: imports, pushes, edits, renames, folders, page order, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
+`tests/e2e/e2e.mjs` drives a live Foundry world and a scratch LegendKeeper project through Chromium's DevTools protocol and checks both sides (imports, pushes, edits, renames, folders, page order including a first push of existing Foundry content, scenes, pins, notes, deletions, conflicts, offline changes, editor round-trips, one-off copies both ways, in-flight edits, hidden pages and documents, exclusions, project switching). It creates and deletes data: never point it at a real campaign. See the header of the file for the environment variables.
 
 `tests/e2e/calendar-lk-check.mjs` checks the calendar arithmetic against LegendKeeper's own date resolution (scratch project only), and `tests/e2e/calendar-e2e.mjs` tests calendar sync in a live world.
 

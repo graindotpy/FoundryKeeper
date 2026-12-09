@@ -75,7 +75,7 @@ Under **Configure Settings → [Grainserver] FoundryKeeper**:
 - **Check LegendKeeper every (seconds)**: how often it looks for LegendKeeper changes (default 30).
 - **Sync journals**, **Create LegendKeeper maps from scenes**, **Add LegendKeeper pins to scenes**, **Add Foundry map notes to LegendKeeper**: switch each part on or off.
 - **Send image and PDF pages to LegendKeeper**: handouts made in Foundry also appear in LegendKeeper (one way only).
-- **Sync page order**: keeps the order of pages in folders the same in both.
+- **Sync page order**: keeps the order of pages in folders the same in both. When you first send an existing Foundry journal to LegendKeeper, LegendKeeper takes the order Foundry shows (A to Z in a folder sorted alphabetically). After that, a reorder on either side is copied to the other, and if both sides were reordered at once, the conflict setting below decides.
 - **When a page is deleted in LegendKeeper**: move the entry to a "LegendKeeper (deleted)" folder (default), delete it, or keep it.
 - **When a journal entry is deleted in Foundry**: delete the LegendKeeper page (default; LegendKeeper can still restore it) or keep it.
 - **When a scene is deleted in Foundry**: keep its LegendKeeper map (default) or delete it.

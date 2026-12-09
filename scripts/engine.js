@@ -329,7 +329,7 @@ export class SyncEngine {
 
 
   static LINK_KEYS = ["resourceId", "documentId", "featureId", "pendingId", "version", "blocks", "hash", "name",
-    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked", "lkRank", "fSort"];
+    "parentId", "pos", "uri", "mapImage", "bgSrc", "hidden", "docHidden", "target", "importedMap", "initialPending", "initialSent", "imagePending", "imageTry", "revoked", "lkRank", "fSort", "fCreated"];
 
   static countLinks() {
     const linked = d => !!(d.flags?.[MODULE_ID]?.resourceId || d.flags?.[MODULE_ID]?.documentId || d.flags?.[MODULE_ID]?.featureId);
