@@ -87,6 +87,7 @@ Under **Configure Settings → [Grainserver] FoundryKeeper**:
 ## Good to know
 
 - Only text pages sync both ways. Image, PDF and video pages go to LegendKeeper only.
+- Very large scene images (bigger than about 100 megapixels, or more than 12,288 pixels on a side) are shrunk automatically before they go to LegendKeeper, because LegendKeeper accepts them but then shows a blank map. Your Foundry scene keeps the full-size image, and pins still line up. Maps already sent at full size are sent again, shrunk, on the next sync.
 - Some LegendKeeper blocks (infoboxes, columns, embeds...) show in Foundry in a dashed box and can only be edited in LegendKeeper.
 - LegendKeeper boards and timelines themselves aren't copied into Foundry; use **Open in LegendKeeper**.
 - It works with any game system.
