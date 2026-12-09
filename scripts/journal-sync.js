@@ -25,7 +25,7 @@ import {
 } from "./convert.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isMediaPage, mediaSignature, mediaPageBlocks } from "./media-pages.js";
-import { OrderSync } from "./order-sync.js";
+import { OrderSync, displaySorted } from "./order-sync.js";
 
 const PAGE_DOC_TYPES = new Set(["page", "blank"]);
 const FOLDER_MAX_DEPTH = () => CONST.FOLDER_MAX_DEPTH ?? 4;
@@ -135,10 +135,12 @@ export class JournalSync {
     await this.applyLkDeletions(scope);
 
     // 3. Foundry-side changes made while no sync leader was online
-    await this.pushOfflineChanges(scope, initial);
+    const pushed = await this.pushOfflineChanges(scope, initial);
 
-    // 3b. order of pages within folders
-    await this.order.reconcile(scope);
+    // 3b. order of pages within folders (with a fresh list if pages were just created in LK, so a
+    // first push puts them in Foundry's order straight away)
+    if (pushed) await this.syncOrder();
+    else await this.order.reconcile(scope);
 
     // 4. content: pages created this cycle get their content, then round-robin version checks
     const idx = this.index();
@@ -570,18 +572,23 @@ export class JournalSync {
       missing.push(rid);
     }
     for (const rid of missing.sort((a, b) => depth(b) - depth(a))) await this.deleteLkResource(rid, scope.inScope.get(rid)?.name);
-    // folders and entries created in Foundry while offline (and everything on the first run)
-    for (const f of game.folders) {
-      if (f.type === "JournalEntry" && !flag(f, "resourceId") && this.inFoundryScope(f)) await this.pushFolderCreate(f);
+    // folders and entries created in Foundry while offline (and everything on the first run), in
+    // the order Foundry shows them so LK's order starts out close to it (the order sync fixes the rest)
+    let pushed = 0;
+    for (const f of displaySorted(game.folders.filter(f => f.type === "JournalEntry" && !flag(f, "resourceId") && this.inFoundryScope(f)))) {
+      if (flag(f, "resourceId")) continue; // created on the way, as the parent of an earlier one
+      await this.pushFolderCreate(f); pushed++;
     }
-    for (const e of game.journal) {
+    const fresh = new Set(game.journal.filter(e => !flag(e, "resourceId") && this.inFoundryScope(e)));
+    for (const e of [...displaySorted(fresh), ...game.journal.filter(e => !fresh.has(e))]) {
       if (!this.inFoundryScope(e)) continue;
-      if (!flag(e, "resourceId")) { await this.pushEntryCreate(e); continue; }
+      if (!flag(e, "resourceId")) { await this.pushEntryCreate(e); pushed++; continue; }
       for (const p of e.pages) {
         if (!this.syncable(p) || flag(p, "exclude")) continue;
         if (!flag(p, "documentId")) await this.pushPageCreate(p);
       }
     }
+    return pushed;
   }
 
   async deleteLkResource(rid, name) {
@@ -852,6 +859,7 @@ export class JournalSync {
     await folder.update({
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+      [`flags.${MODULE_ID}.fCreated`]: true, // its place comes from Foundry (see order-sync.js)
     }, syncOpt());
     (this.E.state.known ??= {})[r.id] = 1;
     this.E.log(`created LegendKeeper page "${folder.name}" for folder`);
@@ -895,6 +903,7 @@ export class JournalSync {
     await entry.update({
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+      [`flags.${MODULE_ID}.fCreated`]: true, // its place comes from Foundry (see order-sync.js)
     }, syncOpt());
     (this.E.state.known ??= {})[r.id] = 1;
     // link pages to the created documents (same order), then pull them back for block ids
@@ -955,7 +964,7 @@ export class JournalSync {
     await entry.update({
       [`flags.${MODULE_ID}.resourceId`]: r.id, [`flags.${MODULE_ID}.name`]: r.name,
       [`flags.${MODULE_ID}.parentId`]: parentId ?? null, [`flags.${MODULE_ID}.-=pendingId`]: null,
-      [`flags.${MODULE_ID}.-=templateId`]: null,
+      [`flags.${MODULE_ID}.-=templateId`]: null, [`flags.${MODULE_ID}.fCreated`]: true,
     }, syncOpt());
     (this.E.state.known ??= {})[r.id] = 1;
     // the template's documents become pages, filled from LK

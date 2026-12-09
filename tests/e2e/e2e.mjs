@@ -260,6 +260,75 @@ try {
     }
   });
 
+  await step("first-push: content made in Foundry before syncing keeps Foundry's order in both places", async () => {
+    const P = "FK E2E First";
+    // made while no sync leader is online, in an order unlike the one Foundry shows (creation order
+    // is what LK gets by default): a manual folder, a nested manual folder, an alphabetical folder
+    await ev(() => game.foundrykeeper.engine.stop());
+    await ev(async P => {
+      const top = await Folder.create({ name: `${P} Top`, type: "JournalEntry", folder: window.FK_ROOT, sorting: "m" });
+      const inner = await Folder.create({ name: `${P} Inner`, type: "JournalEntry", folder: top.id, sorting: "m", sort: 200 });
+      await Folder.create({ name: `${P} Early`, type: "JournalEntry", folder: top.id, sorting: "m", sort: 100 });
+      const abc = await Folder.create({ name: `${P} Abc`, type: "JournalEntry", folder: top.id, sorting: "a", sort: 300 });
+      const page = n => [{ name: "Main", type: "text", text: { content: `<p>${n}</p>` } }];
+      for (const [n, sort] of [["C", 300], ["A", 100], ["D", 400], ["B", 200]]) await JournalEntry.create({ name: `${P} ${n}`, folder: top.id, sort, pages: page(n) });
+      for (const [n, sort] of [["Y", 100], ["X", 200]]) await JournalEntry.create({ name: `${P} ${n}`, folder: inner.id, sort, pages: page(n) });
+      for (const [n, sort] of [["Kilo", 100], ["Bravo", 300], ["Mike", 200]]) await JournalEntry.create({ name: `${P} ${n}`, folder: abc.id, sort, pages: page(n) });
+    }, P);
+    const short = n => n.replace(`${P} `, "");
+    const foundryOrder = name => ev(({ name }) => {
+      const f = game.folders.find(x => x.name === name);
+      const alpha = f.sorting === "a";
+      const by = (a, b) => (alpha ? 0 : a.sort - b.sort) || a.name.localeCompare(b.name);
+      return { folders: game.folders.filter(x => x.folder?.id === f.id).sort(by).map(x => x.name), entries: f.contents.filter(e => e.flags.foundrykeeper?.resourceId !== f.flags.foundrykeeper?.resourceId).sort(by).map(e => e.name) };
+    }, { name });
+    const lkOrder = async name => {
+      const id = await ev(n => game.folders.find(x => x.name === n).flags.foundrykeeper.resourceId, name);
+      return (await lk("GET", `/resources?parentId=${id}&limit=100`)).data
+        .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(r => r.name);
+    };
+    const check = async (name, folders, entries, label) => {
+      const f = await foundryOrder(`${P} ${name}`);
+      assert.deepEqual(f.folders.map(short), folders, `${label}: Foundry folders in ${name}`);
+      assert.deepEqual(f.entries.map(short), entries, `${label}: Foundry entries in ${name}`);
+      const l = (await lkOrder(`${P} ${name}`)).map(short);
+      assert.deepEqual(l.filter(n => folders.includes(n)), folders, `${label}: LK folders in ${name}`);
+      assert.deepEqual(l.filter(n => entries.includes(n)), entries, `${label}: LK pages in ${name}`);
+    };
+    try {
+      await ev(() => game.foundrykeeper.engine.start());
+      await idle(240000);
+      await check("Top", ["Early", "Inner", "Abc"], ["A", "B", "C", "D"], "first push");
+      await check("Inner", [], ["Y", "X"], "first push");
+      await check("Abc", [], ["Bravo", "Kilo", "Mike"], "first push");
+      // the next pulls keep it
+      await syncNow(); await syncNow();
+      await check("Top", ["Early", "Inner", "Abc"], ["A", "B", "C", "D"], "after two syncs");
+      await check("Abc", [], ["Bravo", "Kilo", "Mike"], "after two syncs");
+      // later: a page made in each place at once keeps its own place
+      const topId = await ev(n => game.folders.find(x => x.name === n).flags.foundrykeeper.resourceId, `${P} Top`);
+      const lkB = (await lk("GET", `/resources?parentId=${topId}&limit=100`)).data.find(r => r.name === `${P} B`);
+      const lkNew = await lk("POST", "/resources", { name: `${P} LkNew`, parentId: topId, documents: [{ type: "page" }] });
+      await lk("POST", `/resources/${lkNew.id}/move`, { after: lkB.id });
+      await ev(() => game.foundrykeeper.engine.stop());
+      await ev(async P => { await JournalEntry.create({ name: `${P} FNew`, folder: game.folders.find(x => x.name === `${P} Top`).id, sort: 350, pages: [{ name: "Main", type: "text", text: { content: "<p>new</p>" } }] }); }, P);
+      await ev(() => game.foundrykeeper.engine.start());
+      await idle(240000);
+      await syncNow();
+      await check("Top", ["Early", "Inner", "Abc"], ["A", "B", "LkNew", "C", "FNew", "D"], "new on both sides");
+    } finally {
+      await ev(() => game.foundrykeeper.engine.running || game.foundrykeeper.engine.start());
+      await idle().catch(() => {});
+      const ids = await ev(P => game.folders.filter(x => x.name === `${P} Top`).map(f => f.flags.foundrykeeper?.resourceId).filter(Boolean), P);
+      for (const id of ids) await lk("DELETE", `/resources/${id}?cascade=true`).catch(() => {});
+      await syncNow().catch(() => {});
+      await ev(async P => {
+        for (const e of game.journal.filter(x => x.name.startsWith(P))) await e.delete({ foundrykeeper: true });
+        for (const f of game.folders.filter(x => x.name.startsWith(P))) if (f.id && game.folders.has(f.id)) await f.delete({ foundrykeeper: true, deleteSubfolders: true, deleteContents: true });
+      }, P);
+    }
+  });
+
   await step("scene: a Foundry scene creates an LK map", async () => {
     await ev(() => Scene.create({ folder: window.FK_SCENES, name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, background: { src: "nue/defaultscene/fvtt-background.webp" } }));
     await idle(180000);
