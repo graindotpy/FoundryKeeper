@@ -41,6 +41,7 @@ The first sync brings in every LegendKeeper page and sends every journal entry a
 - Just write. Changes in Foundry go to LegendKeeper within seconds, and LegendKeeper changes appear in Foundry within about 30 seconds (straight away when you open the entry).
 - The **LegendKeeper** button syncs right now. Shift-click or right-click it for the settings and the sync log.
 - Journal entries and scenes have **Open in LegendKeeper** in their header menu.
+- **Links between notes come along.** A Foundry link to another synced journal entry becomes a LegendKeeper link, and the other way round. If the linked page isn't synced yet, for example because it's sent later in the same first sync, the link turns into a proper link on its own once it is (usually within a minute). Pages from earlier syncs that still show Foundry's link code in LegendKeeper are fixed the same way. Links LegendKeeper can't show, such as links to actors or items, stay as Foundry's link code there so they still work when they come back to Foundry.
 - Right-click an entry, folder or scene and choose **Toggle LegendKeeper sync** to keep it out of the sync, such as private GM notes.
 - The sync runs in a GM's browser, so it only happens while a GM with an API key is logged in. Anything changed while nobody was online catches up next time.
 

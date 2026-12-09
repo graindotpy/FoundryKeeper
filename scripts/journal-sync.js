@@ -22,6 +22,7 @@
 import { MODULE_ID, syncOpt, S, get, flags, flag } from "./settings.js";
 import {
   blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
+  resolvableRawLinks, resolvableLkMentions,
 } from "./convert.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isMediaPage, mediaSignature, mediaPageBlocks } from "./media-pages.js";
@@ -97,9 +98,10 @@ export class JournalSync {
       },
       lkUrl: (rid) => this.client.appUrl(rid),
       resourceName: rid => this.resources.get(rid)?.name,
-      resolveUuid: uuid => {
+      // `relative`: the page being converted, so links within an entry (@UUID[.pageId]) resolve too
+      resolveUuid: (uuid, relative) => {
         let doc = null;
-        try { doc = fromUuidSync(uuid, { strict: false }); } catch { doc = null; }
+        try { doc = fromUuidSync(uuid, { strict: false, ...(relative && uuid.startsWith(".") ? { relative } : {}) }); } catch { doc = null; }
         if (!doc) return null;
         if (doc.documentName === "JournalEntry") {
           const rid = flag(doc, "resourceId"); return rid ? { resourceId: rid } : null;
@@ -178,9 +180,13 @@ export class JournalSync {
       const f = flags(page);
       const html = this.pageSource(page);
       // unchanged and nothing pending (an explicit copy retries pending images straight away)
-      if (!f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page))) continue;
+      const unchanged = !f.initialPending && !f.imagePending && (hashString(html) === f.hash || this.sameAsCache(html, f.blocks, ctx, page));
+      // links to pages that only reached LK later in this copy are sent again as LK links
+      const relink = unchanged && this.rawLinksDue(page, ctx);
+      if (unchanged && !relink) continue;
       if (isMediaPage(page)) { await this.pushPage(page, { ctx, pushOnly: true }); continue; } // one way: Foundry's file wins
       const lk = await this.client.getBlocks(flag(page.parent, "resourceId"), f.documentId);
+      if (lk.version !== f.version && relink) continue; // edited in LK since: ongoing sync relinks it later
       if (lk.version !== f.version && !f.initialPending) {
         this.E.warn(`"${page.parent.name} / ${page.name}" changed in both places; not copied (ongoing sync will resolve it)`);
         continue;
@@ -617,9 +623,13 @@ export class JournalSync {
     const pages = [...idx.pages.values()].filter(p => !skip.has(p.id) && !flag(p, "exclude") && this.syncable(p) && this.inFoundryScope(p.parent));
     // dirty Foundry pages first (edited while offline / missed hook), then the least recently checked
     const dirty = pages.filter(p => flag(p, "initialPending") || hashString(this.pageSource(p)) !== flag(p, "hash") ||
-      (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS));
+      (flag(p, "imagePending") && Date.now() - (flag(p, "imageTry") ?? 0) > IMAGE_RETRY_MS) ||
+      // Foundry links sent as raw text whose target has since reached LK (see syncPage)
+      this.rawLinksDue(p, ctx));
     const rest = pages.filter(p => !dirty.includes(p))
       .sort((a, b) => (this.checked.get(flag(a, "documentId")) ?? 0) - (this.checked.get(flag(b, "documentId")) ?? 0));
+    // LK links pulled before their target was in Foundry: point them at the journal entry now (no LK calls)
+    for (const p of pages) if (!dirty.includes(p)) await this.relinkFoundry(p, ctx);
     for (const p of dirty) await this.syncPage(p, { ctx });
     for (const p of rest.slice(0, Math.max(0, budget))) await this.syncPage(p, { ctx });
   }
@@ -667,6 +677,9 @@ export class JournalSync {
     if (f.imagePending && !lkChanged && !retryImages && hashString(html) === f.hash) return;
     if (!foundryChanged && !lkChanged) {
       if (hashString(html) !== f.hash) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(html) }, syncOpt());
+      // Foundry links LK got as raw text (their target wasn't in LK yet) are sent again as LK links.
+      // Only when LK is unchanged: after an LK edit the pull comes first and the next check relinks.
+      if (this.rawLinksDue(page, ctx)) return this.pushPage(page, { ctx, lkVersion: lk.version, relink: true });
       return;
     }
     if (lkChanged && !foundryChanged) return this.applyLk(page, lk, ctx, { expectHtml: html });
@@ -677,8 +690,42 @@ export class JournalSync {
 
   sameAsCache(html, cachedBlocks, ctx, page) {
     if (!cachedBlocks || isMediaPage(page)) return false;
-    const blocks = htmlToBlocks(html, { ...ctx, cache: indexBlocks(cachedBlocks) });
+    const blocks = htmlToBlocks(html, { ...ctx, relative: page, cache: indexBlocks(cachedBlocks) });
     return canonicalBlocks(blocks) === canonicalBlocks(cachedBlocks);
+  }
+
+  /**
+   * Does LK hold Foundry links of this page as raw @UUID text that would now be LK links? That
+   * happens when a page was sent before the page it links to (e.g. later in the same first sync).
+   * True only when sending the page again would change LK, so a link that converts the same way
+   * every time can't make the page look dirty forever.
+   */
+  rawLinksDue(page, ctx) {
+    if (isMediaPage(page) || page.type !== "text") return false;
+    const f = flags(page);
+    if (!f?.blocks || !f.documentId || f.initialPending) return false;
+    if (!resolvableRawLinks(f.blocks, ctx.resolveUuid, page)) return false;
+    return !this.sameAsCache(page.text?.content ?? "", f.blocks, ctx, page);
+  }
+
+  /**
+   * LegendKeeper links pulled into this page while their target had no Foundry entry yet: once it
+   * has one, re-render the page from its last LK content so they become Foundry links. Only when
+   * the page is unchanged in Foundry since that pull; LK's content is the same either way.
+   */
+  async relinkFoundry(page, ctx) {
+    if (isMediaPage(page) || page.type !== "text") return false;
+    const f = flags(page);
+    const html = page.text?.content ?? "";
+    if (!f?.blocks || f.initialPending || f.imagePending || hashString(html) !== f.hash) return false;
+    if (!resolvableLkMentions(html, ctx.mentionUuid)) return false;
+    const next = blocksToHtml(f.blocks, ctx);
+    if (next === html) return false;
+    await page.update({ "text.content": next, [`flags.${MODULE_ID}.hash`]: hashString(next) }, { ...syncOpt(), diff: false, recursive: true });
+    const stored = page.text?.content ?? "";
+    if (hashString(stored) !== hashString(next)) await page.update({ [`flags.${MODULE_ID}.hash`]: hashString(stored) }, syncOpt());
+    this.E.log(`linked "${page.parent.name}${page.parent.pages.size > 1 ? " / " + page.name : ""}" to journal entries that are now synced`);
+    return true;
   }
 
   async pullPage(page, { ctx, force = false, expectHtml, pushed = false } = {}) {
@@ -748,7 +795,7 @@ export class JournalSync {
     const f = flags(page);
     const blocks = isMediaPage(page)
       ? mediaPageBlocks(page, { absoluteUrl: src => { try { return new URL(src, window.location.href).href; } catch { return src; } } })
-      : htmlToBlocks(page.text?.content ?? "", { ...ctx, cache: indexBlocks(f.blocks ?? []) });
+      : htmlToBlocks(page.text?.content ?? "", { ...ctx, relative: page, cache: indexBlocks(f.blocks ?? []) });
     const urls = collectImageUrls(blocks);
     const map = new Map();
     for (const u of urls) map.set(u, await this.E.assetUrl(u));
@@ -758,7 +805,11 @@ export class JournalSync {
     return mapImageUrls(blocks, u => map.get(u) ?? null);
   }
 
-  async pushPage(page, { ctx, lkVersion, pushOnly = false } = {}) {
+  /**
+   * `relink`: a push only to turn raw links into LK links (Foundry's text is unchanged), so an LK
+   * edit that lands meanwhile is pulled rather than treated as a conflict; the next check relinks.
+   */
+  async pushPage(page, { ctx, lkVersion, pushOnly = false, relink = false } = {}) {
     const entry = page.parent;
     if (flag(page, "exclude") || !this.inFoundryScope(entry)) return;
     const rid = flag(entry, "resourceId"), did = flag(page, "documentId");
@@ -782,6 +833,7 @@ export class JournalSync {
       if (err instanceof LKError && (err.status === 412 || err.code === "VERSION_MISMATCH")) {
         if (pushOnly) { this.E.warn(`"${entry.name} / ${page.name}" changed in LegendKeeper meanwhile; not copied`); return; }
         const lk = await this.client.getBlocks(rid, did);
+        if (relink) return this.applyLk(page, lk, ctx, { expectHtml: html });
         return this.resolveConflict(page, lk, ctx);
       }
       throw err;
