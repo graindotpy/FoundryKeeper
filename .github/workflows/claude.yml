@@ -43,9 +43,16 @@ jobs:
             Skip style nits and praise. Read CLAUDE.md / AGENTS.md if present
             and flag clear breaks of their rules.
 
-            Put each finding as an inline comment on the exact line, saying
-            what goes wrong and how to fix it. Then post one short summary
-            comment: "No issues found" if that is the case.
+            Start every finding with a priority tag:
+            - **P1**: breaks the app, loses data, or is a security hole
+            - **P2**: a real bug or broken edge case users will hit
+            - **P3**: a minor bug, risky pattern, or missing check
+            - **P4**: small cleanup worth doing later
+
+            Put each finding as an inline comment on the exact line, starting
+            with its tag (e.g. "**P2**: ..."), saying what goes wrong and how
+            to fix it. Then post one short summary comment listing the count
+            per priority, or "No issues found".
           claude_args: |
             --model claude-opus-5-5
             --effort high
