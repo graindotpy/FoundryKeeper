@@ -22,8 +22,10 @@ any number of installs while only one is reachable by other people (Zima's serve
 
 - `foundry-app/`: the Foundry Node build, the same version as Zima (copied by `seed`).
 - `seed/Data/`: dnd5e and `legendkeeper-testing-world`, copied from Zima by `seed`.
-- `instances/<name>/`: Config (license from the local Foundry install), Data (world copy, dnd5e and
-  the module as directory links), Logs, `instance.json`.
+- `instances/<name>/`: Config (license from the local Foundry install), Data (world copy, its own copy of
+  dnd5e's compendium packs, the module as a directory link), Logs, `instance.json`. The packs can't be
+  shared: only one server can open a compendium at a time, and the others then log "Database failed to
+  open" and throw spell list errors at login. `start` converts instances made before this.
 - `node_modules/playwright-core`: `npm i playwright-core` in this folder; tests use installed Chrome.
 - The LK key is read from `~/.foundrykeeper/secrets/lkAPIKey.txt` (`FK_SECRETS`). Never print it.
 

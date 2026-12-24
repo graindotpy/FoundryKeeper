@@ -23,7 +23,7 @@
  * For Foundry v14, set FK_LIVE_HOME to live-test-v14 (its home.json sets its own ports and Node; see README.md).
  */
 import { spawn, execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, renameSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
@@ -65,8 +65,35 @@ const rootName = name => `FK E2E Root ${name}`;
 
 /** Directory link: a junction on Windows (no admin needed), a symlink elsewhere. */
 function link(target, at) {
-  try { if (lstatSync(at)) (win ? rmSync(at, { recursive: false, force: true }) : unlinkSync(at)); } catch {}
+  try { if (lstatSync(at)) unlinkDir(at); } catch {}
   symlinkSync(resolve(target), at, win ? "junction" : "dir");
+}
+
+const unlinkDir = at => win ? rmSync(at, { recursive: false, force: true }) : unlinkSync(at);
+/** Delete a folder that may hold directory links, without ever following one into its target. */
+function rmTree(d) {
+  if (!existsSync(d)) return;
+  for (const e of readdirSync(d)) if (lstatSync(join(d, e)).isSymbolicLink()) unlinkDir(join(d, e));
+  rmSync(d, { recursive: true, force: true });
+}
+
+/**
+ * Give an instance its own dnd5e folder. Only one Foundry server can open a compendium database at a time,
+ * so packs/ is a real copy (as are the top-level files); the other folders never change and stay links.
+ * Replaces the plain link that instances used to share, and a copy of another version after a new seed.
+ */
+function ownSystem(name) {
+  const from = join(HOME, "seed/Data/systems/dnd5e"), at = join(instDir(name), "Data/systems/dnd5e"), tmp = `${at}.new`;
+  const version = d => { try { return JSON.parse(readFileSync(join(d, "system.json"), "utf8")).version; } catch { return null; } };
+  let shared = false; try { shared = lstatSync(at).isSymbolicLink(); } catch {}
+  if (!shared && version(at) && version(at) === version(from)) return;
+  rmTree(tmp); mkdirSync(tmp, { recursive: true });
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    if (e.isDirectory() && e.name !== "packs") link(join(from, e.name), join(tmp, e.name));
+    else cpSync(join(from, e.name), join(tmp, e.name), { recursive: true, filter: f => !/[\\/]LOCK$/.test(f) }); // LOCK: held while open
+  }
+  if (shared) unlinkDir(at); else rmTree(at);
+  renameSync(tmp, at);
 }
 
 function seed() {
@@ -91,7 +118,7 @@ function init(name, moduleDir = CHECKOUT, project, keyFileArg) {
   if (!existsSync(LICENSE)) die(`no Foundry license at ${LICENSE} (set FOUNDRY_LICENSE)`);
   for (const p of ["Config", "Data/modules", "Data/systems", "Data/worlds", "Logs"]) mkdirSync(join(d, p), { recursive: true });
   cpSync(LICENSE, join(d, "Config/license.json"));
-  link(join(HOME, "seed/Data/systems/dnd5e"), join(d, "Data/systems/dnd5e"));
+  ownSystem(name);
   cpSync(join(HOME, "seed/Data/worlds", WORLD), join(d, "Data/worlds", WORLD), { recursive: true });
   link(moduleDir, join(d, "Data/modules/foundrykeeper"));
   // pick the port last, right before it is recorded, so inits running at the same time don't choose the same one
@@ -107,6 +134,7 @@ function init(name, moduleDir = CHECKOUT, project, keyFileArg) {
 async function start(name) {
   const m = meta(name), d = instDir(name);
   if (await status(m)) return m;
+  ownSystem(name);
   const log = openSync(join(d, "Logs/server.log"), "a");
   const child = spawn(NODE, ["-r", join(HERE, "bind-localhost.cjs"), join(HOME, "foundry-app/main.js"),
     `--dataPath=${d}`, `--port=${m.port}`, "--noupnp", `--world=${WORLD}`], { detached: true, stdio: ["ignore", log, log], windowsHide: true,
