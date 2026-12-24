@@ -217,7 +217,7 @@ async function browser() {
 async function gmPage(b, m, user = "claude2", needsModule = true) {
   const ctx = await b.newContext({ viewport: { width: 1600, height: 1000 } }), page = await ctx.newPage();
   await page.goto(`${url(m)}/join`);
-  await page.selectOption('select[name="userid"]', { label: user });
+  await page.selectOption('select[name="userid"], select[name="userId"]', { label: user }); // renamed in v14
   await page.click('button[name="join"]');
   await page.waitForFunction(need => window.game?.ready === true && (!need || !!game.foundrykeeper), needsModule, { timeout: 120000 });
   return { ctx, page };

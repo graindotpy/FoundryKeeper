@@ -79,6 +79,10 @@ Nothing is shared with the v13 home, so both can run at the same time. Its `home
 `seed` refuses to run in a home with a `home.json`, because Zima's Foundry version would replace this one.
 Its `seed/` was made by hand: Foundry updated with its own updater, dnd5e from its GitHub release, and the
 test world migrated once and copied back, so new instances start already migrated.
+(`--world` can't launch a v13 world on v14, so that migration goes through the setup screen.)
+
+In test scripts, Foundry 14's join form calls the user field `userId` (v13: `userid`), so select
+`select[name="userid"], select[name="userId"]`.
 
 ## The real limit: LegendKeeper's request budget
 
