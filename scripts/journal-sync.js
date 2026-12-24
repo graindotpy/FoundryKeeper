@@ -24,7 +24,7 @@ import {
   blocksToHtml, htmlToBlocks, indexBlocks, canonicalBlocks, hashString, collectImageUrls, mapImageUrls,
   resolvableRawLinks, resolvableLkMentions,
 } from "./convert.js";
-import { dropFlags } from "./compat.js";
+import { dropFlags, hasCaptions } from "./compat.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isMediaPage, mediaSignature, mediaPageBlocks } from "./media-pages.js";
 import { OrderSync, displaySorted } from "./order-sync.js";
@@ -99,6 +99,7 @@ export class JournalSync {
       },
       lkUrl: (rid) => this.client.appUrl(rid),
       resourceName: rid => this.resources.get(rid)?.name,
+      captions: hasCaptions(),
       // `relative`: the page being converted, so links within an entry (@UUID[.pageId]) resolve too
       resolveUuid: (uuid, relative) => {
         let doc = null;

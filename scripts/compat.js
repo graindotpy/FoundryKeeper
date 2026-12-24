@@ -5,11 +5,15 @@
  * - Removing a flag: v13 takes a "-=key" entry in the update; v14 takes a deletion operator and
  *   only accepts "-=key" for a while longer, with a warning.
  * - Context menu entries: v14 renamed name/condition/callback to label/visible/onClick.
+ * - Image captions: v14's journal editor has them.
  * - Scene images: a v14 scene has levels, and each level holds its own background image.
  */
 import { MODULE_ID } from "./settings.js";
 
 const isV14 = () => (globalThis.game?.release?.generation ?? 13) >= 14;
+
+/** Does the journal editor have image captions (figure and figcaption)? */
+export const hasCaptions = isV14;
 
 /** Update data that removes these flags of ours: `doc.update({ name, ...dropFlags("pendingId") })`. */
 export function dropFlags(...keys) {
@@ -52,6 +56,10 @@ export function sceneImage(scene) {
   if (!scene) return null;
   return (scene.levels ? mainLevel(scene)?.background?.src : scene.background?.src) || null;
 }
+
+/** How far a scene's image is shifted from its padding (v14 moved this from the background to the scene). */
+export const imageOffset = scene => scene.levels ? { x: scene.shiftX ?? 0, y: scene.shiftY ?? 0 }
+  : { x: scene.background?.offsetX ?? 0, y: scene.background?.offsetY ?? 0 };
 
 /** Creation data that gives a new scene this background image. */
 export function sceneImageData(src, name) {

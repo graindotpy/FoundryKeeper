@@ -1,7 +1,7 @@
 // The Foundry v13 / v14 differences the module papers over (scripts/compat.js), on both versions.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { dropFlags, flagChanged, menuEntry, mainLevel, sceneImage, sceneImageData } from "../scripts/compat.js";
+import { dropFlags, flagChanged, menuEntry, mainLevel, sceneImage, sceneImageData, imageOffset } from "../scripts/compat.js";
 import { MapSync } from "../scripts/map-sync.js";
 import { ignoreAlignment } from "../scripts/calendar-sync.js";
 
@@ -71,6 +71,12 @@ test("sceneImageData puts a new scene's image where the version keeps it", () =>
   assert.deepEqual(sceneImageData("a.webp", "Keep"), { background: { src: "a.webp" } });
   on(14);
   assert.deepEqual(sceneImageData("a.webp", "Keep"), { levels: [{ name: "Keep", background: { src: "a.webp" } }] });
+});
+
+test("imageOffset reads the background's offset on v13 and the scene's shift on v14", () => {
+  assert.deepEqual(imageOffset({ background: { offsetX: 60, offsetY: -40 } }), { x: 60, y: -40 });
+  assert.deepEqual(imageOffset({ levels: [], shiftX: 60, shiftY: -40 }), { x: 60, y: -40 });
+  assert.deepEqual(imageOffset(v14Scene("a.webp")), { x: 0, y: 0 });
 });
 
 test("only scenes whose main image LK can show are synced", () => {

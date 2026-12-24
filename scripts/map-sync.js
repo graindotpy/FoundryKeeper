@@ -14,7 +14,7 @@ import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
 import { lkPosToScene, sceneToLkPos, samePos, fitLkImage, realignedNote } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isFeatureHidden } from "./pin-visibility.js";
-import { dropFlags, sceneImage, sceneImageData } from "./compat.js";
+import { dropFlags, imageOffset, sceneImage, sceneImageData } from "./compat.js";
 
 /** Backgrounds LegendKeeper can't show: videos, and the GPU texture formats Foundry v14 accepts. */
 const NOT_AN_IMAGE = /\.(webm|mp4|m4v|ogv|ogg|ktx2|basis)(\?|$)/i;
@@ -267,9 +267,7 @@ export class MapSync {
   async realignNotes(scene) {
     if (flag(scene, "pinsAligned")) return;
     const img = flag(scene, "mapImage"), rect = this.rect(scene);
-    // the rectangle is the padding minus the image offset, whatever the Foundry version calls it
-    const pad = scene.grid.calculateDimensions(scene.width, scene.height, scene.padding);
-    const offset = { x: pad.x - rect.sceneX, y: pad.y - rect.sceneY };
+    const offset = imageOffset(scene);
     const moves = [];
     for (const n of scene.notes) {
       const f = flags(n);

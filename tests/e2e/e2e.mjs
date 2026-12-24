@@ -420,6 +420,25 @@ try {
     assert.match(img?.url ?? "", /^https:\/\/assets\.legendkeeper\.com\//, JSON.stringify(blocks.blocks));
   });
 
+  await step("caption: an image caption syncs, and stays a caption on Foundry 14", async () => {
+    await ev(() => JournalEntry.create({ folder: window.FK_ROOT, name: "FK E2E Caption", pages: [{ name: "Pic", type: "text", text: { content: `<figure><img src="icons/svg/castle.svg" alt="Castle"><figcaption>The old keep</figcaption></figure><p>After.</p>` } }] }));
+    await idle();
+    const e = await entryByName("FK E2E Caption");
+    const img = async () => (await lk("GET", `/resources/${e.flags.resourceId}/docs/${e.pages[0].flags.documentId}/blocks`)).blocks.find(b => b.kind === "image");
+    const b = await img();
+    assert.equal(b?.title, "The old keep", JSON.stringify(b));
+    const v14 = await ev(() => game.release.generation >= 14);
+    assert.match(e.pages[0].html, v14 ? /<figcaption>The old keep<\/figcaption>/ : /title="The old keep"/);
+    // through Foundry's editor with an edit elsewhere: the image block keeps its id and caption
+    await ev(async () => {
+      const p = game.journal.getName("FK E2E Caption").pages.contents[0], PM = foundry.prosemirror;
+      await p.update({ "text.content": PM.dom.serializeString(PM.dom.parseString(p.text.content).content).replace("After.", "After that.") });
+    });
+    await idle();
+    const after = await img();
+    assert.deepEqual([after?.id, after?.title], [b.id, "The old keep"]);
+  });
+
   await step("conflict: both sides edited, LK wins and Foundry text is kept as a copy", async () => {
     const e = await entryByName("FK E2E Gilded Goose");
     await ev(() => game.foundrykeeper.engine.stop());

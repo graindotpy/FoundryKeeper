@@ -60,6 +60,8 @@ test("html: every mention, self link, no change", () => {
   const none = autoLinkHtml("<p>Nothing here.</p>", m, opts);
   assert.equal(none.changed, false);
   assert.equal(none.html, "<p>Nothing here.</p>");
+  // a caption is plain text in LK, so a link in it would show as link code there
+  assert.equal(autoLinkHtml(`<figure><img src="a.png"><figcaption>Lord Varn</figcaption></figure>`, m, opts).changed, false);
 });
 
 test("html: data-uuid links count as already linked", () => {

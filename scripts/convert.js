@@ -89,6 +89,7 @@ export function normaliseRuns(runs) {
  * @param {(resourceId:string, documentId?:string)=>string|null} [ctx.mentionUuid]  Foundry UUID for a synced resource
  * @param {(resourceId:string, documentId?:string)=>string} [ctx.lkUrl]  LK app URL for unsynced mentions
  * @param {(resourceId:string)=>string} [ctx.resourceName]
+ * @param {boolean} [ctx.captions]  show an image's title as a caption (Foundry v14's editor has them), not a tooltip
  */
 export function blocksToHtml(blocks, ctx = {}) {
   return (blocks ?? []).map(b => blockToHtml(b, ctx)).join("");
@@ -174,6 +175,9 @@ function blockToHtml(b, ctx) {
     case "secret":
       return `<section class="secret" id="secret-${escapeHtml(b.id ?? randomId())}"${idAttr(b)}>${kids()}</section>`;
     case "image":
+      if (ctx.captions && b.title) {
+        return `<figure${idAttr(b)}><img src="${escapeHtml(b.url)}"${attr("alt", b.alt)}><figcaption>${escapeHtml(b.title)}</figcaption></figure>`;
+      }
       return `<p${idAttr(b)}><img src="${escapeHtml(b.url)}"${attr("alt", b.alt)}${attr("title", b.title)}></p>`;
     default:
       return preservedHtml(b, ctx);
