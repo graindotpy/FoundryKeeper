@@ -92,5 +92,6 @@ Under **Configure Settings → [Grainserver] FoundryKeeper**:
 - Some LegendKeeper blocks (infoboxes, columns, embeds...) show in Foundry in a dashed box and can only be edited in LegendKeeper.
 - LegendKeeper boards and timelines themselves aren't copied into Foundry; use **Open in LegendKeeper**.
 - **Scenes with several levels** (Foundry v14) get one LegendKeeper map. It shows the level the scene opens on, and the map notes from every level appear on it as pins. Pins added in LegendKeeper show on every level in Foundry.
+- **Scenes with an image offset** had their map notes and pins out of line with each other before version 0.2. The first sync after updating lines them up once: notes that came from LegendKeeper move in Foundry, and pins that came from Foundry move in LegendKeeper. If you had moved some by hand to make up for it, check those scenes.
 - **Linking a calendar doesn't count as time passing.** When you first link one, Foundry's date jumps to LegendKeeper's, but characters don't recover anything from the jump. Moving the date in LegendKeeper after that does count, just like advancing time in Foundry.
 - It works with Foundry v13 and v14, and with any game system.

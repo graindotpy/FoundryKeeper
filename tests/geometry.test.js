@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lkPosToPixel, pixelToLkPos, lkPosToScene, sceneToLkPos, samePos } from "../scripts/geometry.js";
+import { lkPosToPixel, pixelToLkPos, lkPosToScene, sceneToLkPos, samePos, realignedNote } from "../scripts/geometry.js";
 
 // Frame LK returned for a real 512x384 upload: bounds [[-192,0],[0,256]]
 const img = { width: 512, height: 384, bounds: [[-192, 0], [0, 256]] };
@@ -18,6 +18,18 @@ test("LK pos <-> Foundry scene point, with padding and scaling", () => {
   assert.deepEqual(pt, { x: 400 + 1024, y: 300 + 768 });
   const back = sceneToLkPos(pt, img, rect);
   assert.ok(samePos(back, [-96, 128], img));
+});
+
+test("notes imported onto a scene with an image offset are moved to their pin, once and only if untouched", () => {
+  const rect = { sceneX: 340, sceneY: 320, sceneWidth: 1024, sceneHeight: 768 }, offset = { x: 60, y: -20 };
+  const pos = [-96, 128], right = { x: 340 + 512, y: 320 + 384 };
+  const old = { x: right.x + offset.x, y: right.y + offset.y }; // the offset was applied a second time
+  assert.deepEqual(realignedNote(old, { pos, imported: true }, img, rect, offset), right);
+  assert.equal(realignedNote(old, { pos, imported: false }, img, rect, offset), null, "made in Foundry: the pin moves instead");
+  assert.equal(realignedNote({ x: old.x + 50, y: old.y }, { pos, imported: true }, img, rect, offset), null, "moved since the last sync");
+  assert.equal(realignedNote(right, { pos, imported: true }, img, rect, offset), null, "already right");
+  assert.equal(realignedNote(right, { pos, imported: true }, img, rect, { x: 0, y: 0 }), null, "no offset");
+  assert.equal(realignedNote(old, { pos: undefined, imported: true }, img, rect, offset), null);
 });
 
 test("fitLkImage leaves images LK can show alone and shrinks bigger ones to fit", async () => {

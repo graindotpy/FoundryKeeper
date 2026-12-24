@@ -855,6 +855,35 @@ try {
     assert.deepEqual(await size(), [700, 300], "the map follows the level the scene opens on");
   });
 
+  await step("scene-offset: notes misplaced by the image offset before 0.2 are lined up once, without moving their pins", async () => {
+    await ev(() => Scene.create({ folder: window.FK_SCENES, name: "FK E2E Offset", width: 3840, height: 1920, padding: 0.25,
+      ...foundry.utils.mergeObject(FKC.sceneImageData("nue/defaultscene/fvtt-background.webp", "Ground"), game.release.generation >= 14 ? { shiftX: 60, shiftY: -40 } : { background: { offsetX: 60, offsetY: -40 } }) }));
+    await idle(180000);
+    const f = await ev(() => game.scenes.getName("FK E2E Offset").flags.foundrykeeper);
+    const goose = await entryByName("FK E2E Gilded Goose");
+    const [[so, w], [n, e]] = f.mapImage.bounds;
+    const syncPins = async () => { await ev(() => { const E = game.foundrykeeper.engine; return E.enqueue("pins", () => E.maps.syncPins(game.scenes.getName("FK E2E Offset"))); }); await idle(); };
+    const pos = [n - 960 * (n - so) / 1920, w + 1920 * (e - w) / 3840];
+    const pin = await lk("POST", `/resources/${f.resourceId}/docs/${f.documentId}/features`, { type: "pin", name: "Goose", pos, uri: `lk://resources/${goose.flags.resourceId}` });
+    await syncPins();
+    const rel = () => ev(() => { const s = game.scenes.getName("FK E2E Offset"), d = s.dimensions, x = s.notes.contents[0]; return x && [x.x - d.sceneX, x.y - d.sceneY]; });
+    assert.deepEqual(await rel(), [1920, 960], "a new pin lands on its spot on the image");
+    // what an older version left behind: the note off by the offset, both sides thinking it's in step
+    const offset = await ev(async () => {
+      const s = game.scenes.getName("FK E2E Offset"), d = s.dimensions, pad = s.grid.calculateDimensions(s.width, s.height, s.padding), note = s.notes.contents[0];
+      const o = [pad.x - d.sceneX, pad.y - d.sceneY];
+      await note.update({ x: note.x + o[0], y: note.y + o[1] }, { foundrykeeper: true });
+      await s.update({ "flags.foundrykeeper.pinsAligned": false }, { foundrykeeper: true });
+      return o;
+    });
+    assert.ok(offset[0] && offset[1], `the scene has an image offset: ${offset}`);
+    await syncPins();
+    assert.deepEqual(await rel(), [1920, 960], "the note is back on its pin");
+    const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
+    assert.deepEqual(feats.map(x => x.id), [pin.id]);
+    assert.ok(Math.abs(feats[0].pos[0] - pos[0]) < 1e-6 && Math.abs(feats[0].pos[1] - pos[1]) < 1e-6, "the pin didn't move");
+  });
+
   await step("menus: the module's entries are in the journal and scene right-click menus", async () => {
     for (const [tab, name] of [["journal", "FK E2E Gilded Goose"], ["scenes", "FK E2E Map"]]) {
       const items = await ev(async ({ tab, name }) => {

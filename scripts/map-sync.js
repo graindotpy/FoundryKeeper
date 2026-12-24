@@ -11,7 +11,7 @@
  * moving either one moves the other.
  */
 import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
-import { lkPosToScene, sceneToLkPos, samePos, fitLkImage } from "./geometry.js";
+import { lkPosToScene, sceneToLkPos, samePos, fitLkImage, realignedNote } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isFeatureHidden } from "./pin-visibility.js";
 import { dropFlags, sceneImage, sceneImageData } from "./compat.js";
@@ -259,6 +259,31 @@ export class MapSync {
     return { sceneX, sceneY, sceneWidth, sceneHeight };
   }
 
+  /**
+   * Once per scene: put imported notes where their LK pin is, on a scene with an image offset (see
+   * realignedNote). Must run before positions are compared, or the misplaced notes look moved and
+   * overwrite pins that are right. Imported notes are the ones created with a `hidden` flag.
+   */
+  async realignNotes(scene) {
+    if (flag(scene, "pinsAligned")) return;
+    const img = flag(scene, "mapImage"), rect = this.rect(scene);
+    // the rectangle is the padding minus the image offset, whatever the Foundry version calls it
+    const pad = scene.grid.calculateDimensions(scene.width, scene.height, scene.padding);
+    const offset = { x: pad.x - rect.sceneX, y: pad.y - rect.sceneY };
+    const moves = [];
+    for (const n of scene.notes) {
+      const f = flags(n);
+      if (!f.featureId || f.exclude) continue;
+      const to = realignedNote({ x: n.x, y: n.y }, { pos: f.pos, imported: f.hidden !== undefined }, img, rect, offset);
+      if (to) moves.push({ _id: n.id, ...to });
+    }
+    if (moves.length) {
+      await scene.updateEmbeddedDocuments("Note", moves, syncOpt());
+      this.E.log(`map "${scene.name}": ${moves.length} note(s) lined up with their LegendKeeper pins`);
+    }
+    await scene.update({ [`flags.${MODULE_ID}.pinsAligned`]: true }, syncOpt());
+  }
+
   linkedScenes() {
     return game.scenes.filter(s => flag(s, "resourceId") && flag(s, "documentId") && flag(s, "mapImage") && !this.sceneOff(s));
   }
@@ -318,6 +343,7 @@ export class MapSync {
     let features;
     try { features = await this.client.listFeatures(resourceId, documentId); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
+    await this.realignNotes(scene);
     const pins = features.filter(f => f.type === "pin" && Array.isArray(f.pos));
     const byId = new Map(features.map(f => [f.id, f]));
     const hiddenOf = f => isFeatureHidden(f, byId);
@@ -440,6 +466,7 @@ export class MapSync {
     const fid = flag(note, "featureId");
     if (!fid) return this.pushNoteCreate(note, scene);
     if (!get(S.pushNotes)) return;
+    await this.realignNotes(scene);
     // a note pointing at an entry that isn't in LK yet: create that page first so the pin can link it
     if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
     const { params, pos } = this.featureParams(note, scene);
