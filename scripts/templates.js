@@ -5,6 +5,7 @@
  * (JournalSync.pushEntryFromTemplate).
  */
 import { MODULE_ID, S, get } from "./settings.js";
+import { dropFlags } from "./compat.js";
 import { LKClient } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
 
@@ -69,7 +70,7 @@ export function registerTemplatePicker() {
   // "None" in the picker leaves an empty flag behind; drop it.
   Hooks.on("preCreateJournalEntry", (doc, data) => {
     const f = data.flags?.[MODULE_ID];
-    if (f && "templateId" in f && !f.templateId) doc.updateSource({ [`flags.${MODULE_ID}.-=templateId`]: null });
+    if (f && "templateId" in f && !f.templateId) doc.updateSource(dropFlags("templateId"));
   });
 }
 

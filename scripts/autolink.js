@@ -10,7 +10,7 @@
  * - `autoLinkHtml` links names in Foundry journal HTML (as `@UUID[...]{text}` or an LK mention <a>).
  * - `autoLinkBlocks` links names in a LegendKeeper block tree (as `mention` runs).
  *
- * Both skip text that is already a link, code, headings, expandable-section titles and the
+ * Both skip text that is already a link, code, headings, expandable-section titles, image captions and the
  * read-only renderings of LK blocks. By default each target is linked once per page (its first
  * mention), and a target the page already links to is not linked again.
  */
@@ -90,7 +90,7 @@ function newState({ firstOnly = true, selfKey = null, linked = [] } = {}) {
 const ENRICHER = /@UUID\[([^\]]+)\](?:\{[^}]*\})?|@(JournalEntry|JournalEntryPage|Actor|Item|Scene|RollTable|Macro)\[([^\]]+)\](?:\{[^}]*\})?/g;
 /** The UUID an enricher match points at (shorthand @JournalEntry[id] is JournalEntry.id). */
 const enricherUuid = m => m[1] ?? (m[3].includes(".") ? m[3] : `${m[2]}.${m[3]}`);
-const SKIP_TAGS = new Set(["A", "CODE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "SUMMARY", "SCRIPT", "STYLE", "TEXTAREA", "BUTTON"]);
+const SKIP_TAGS = new Set(["A", "CODE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "SUMMARY", "FIGCAPTION", "SCRIPT", "STYLE", "TEXTAREA", "BUTTON"]);
 
 function skipped(node, root) {
   for (let el = node.parentNode; el && el !== root; el = el.parentNode) {

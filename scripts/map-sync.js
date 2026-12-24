@@ -3,18 +3,21 @@
  *
  * Each synced scene gets an LK resource (under a "Foundry Scenes" parent) with one `map`
  * document whose image is the scene background. Renaming the scene or changing its background
- * updates the LK map; edits to the map in LK never change the scene.
+ * updates the LK map; edits to the map in LK never change the scene. A Foundry v14 scene with
+ * several levels still gets one map, showing the level the scene opens on.
  *
  * Pins on that LK map become Notes on the scene, linked to the synced journal entry of the
  * resource the pin points at. Notes added in Foundry become pins in LK (setting `pushNotes`), and
  * moving either one moves the other.
  */
 import { MODULE_ID, syncOpt, S, get, set, flag, flags } from "./settings.js";
-import { lkPosToScene, sceneToLkPos, samePos, fitLkImage } from "./geometry.js";
+import { lkPosToScene, sceneToLkPos, samePos, fitLkImage, realignedNote } from "./geometry.js";
 import { newLkId, LKError } from "./lk-client.js";
 import { isFeatureHidden } from "./pin-visibility.js";
+import { dropFlags, imageOffset, sceneImage, sceneImageData } from "./compat.js";
 
-const VIDEO = /\.(webm|mp4|m4v|ogv|ogg)(\?|$)/i;
+/** Backgrounds LegendKeeper can't show: videos, and the GPU texture formats Foundry v14 accepts. */
+const NOT_AN_IMAGE = /\.(webm|mp4|m4v|ogv|ogg|ktx2|basis)(\?|$)/i;
 const DEFAULT_ICON = "icons/svg/book.svg";
 const UNLINKED_ICON = "icons/svg/direction.svg";
 /** A few LK (FontAwesome) pin glyphs with a natural Foundry core icon. */
@@ -49,8 +52,8 @@ export class MapSync {
   isSyncable(scene) {
     if (this.sceneOff(scene)) return false;
     if (scene.id.startsWith("NUEDEFAULTSCENE")) return false;
-    const src = scene.background?.src;
-    return !!src && !VIDEO.test(src);
+    const src = sceneImage(scene);
+    return !!src && !NOT_AN_IMAGE.test(src);
   }
 
   async mapsParent() {
@@ -93,7 +96,7 @@ export class MapSync {
       await scene.update({
         [`flags.${MODULE_ID}.resourceId`]: resourceId, [`flags.${MODULE_ID}.documentId`]: documentId,
         // the name LK actually has (a rename made during the request stays pending)
-        [`flags.${MODULE_ID}.name`]: r.name, [`flags.${MODULE_ID}.bgSrc`]: null, [`flags.${MODULE_ID}.-=pendingId`]: null,
+        [`flags.${MODULE_ID}.name`]: r.name, [`flags.${MODULE_ID}.bgSrc`]: null, ...dropFlags("pendingId"),
       }, syncOpt());
       this.E.log(`created LegendKeeper map "${scene.name}"`);
       this.rememberScene(scene);
@@ -107,7 +110,7 @@ export class MapSync {
     }
     if (this.needsImage(scene) && this.E.canPatch("setting LegendKeeper map images")) {
       // record the source actually uploaded, so a change made meanwhile is still seen as pending
-      const src = scene.background.src;
+      const src = sceneImage(scene);
       const asset = await this.E.uploadFromFoundry(src, `${scene.name} (Foundry scene)`);
       const doc = await this.client.updateDocument(resourceId, documentId, { mapImage: { assetId: asset.id } });
       const mi = doc.mapImage;
@@ -124,10 +127,11 @@ export class MapSync {
    * FoundryKeeper shrank images too big for LK to show (LK then shows no map at all).
    */
   needsImage(scene) {
-    if (scene.background.src !== flag(scene, "bgSrc")) return true;
+    const src = sceneImage(scene);
+    if (src !== flag(scene, "bgSrc")) return true;
     const mi = flag(scene, "mapImage");
     if (flag(scene, "importedMap") || !mi || !fitLkImage(mi.width, mi.height)) return false;
-    return !this.E.state.assets?.[scene.background.src]?.unshrinkable;
+    return !this.E.state.assets?.[src]?.unshrinkable;
   }
 
   async deleteScene(sceneData) {
@@ -223,7 +227,7 @@ export class MapSync {
           const name = mapDocs.length > 1 ? `${r.name} – ${d.name}` : r.name;
           const scene = await Scene.create({
             name, width: mi.width, height: mi.height, padding: 0, folder: get(S.sceneFolderId) || null,
-            background: { src },
+            ...sceneImageData(src, name),
             journal: idx.entries.get(r.id)?.id ?? null,
             flags: { [MODULE_ID]: {
               resourceId: r.id, documentId: d.id, name, bgSrc: src, importedMap: true,
@@ -249,13 +253,33 @@ export class MapSync {
 
   // ------------------------------------------------------------ pins <-> notes
 
-  /** Scene rectangle the background image fills. */
+  /** Scene rectangle the background image fills (Foundry has already applied the scene's image offset to it). */
   rect(scene) {
-    const d = scene.dimensions ?? scene.getDimensions();
-    return {
-      sceneX: d.sceneX, sceneY: d.sceneY, sceneWidth: d.sceneWidth, sceneHeight: d.sceneHeight,
-      offsetX: scene.background?.offsetX ?? 0, offsetY: scene.background?.offsetY ?? 0,
-    };
+    const { sceneX, sceneY, sceneWidth, sceneHeight } = scene.dimensions ?? scene.getDimensions();
+    return { sceneX, sceneY, sceneWidth, sceneHeight };
+  }
+
+  /**
+   * Once per scene: put imported notes where their LK pin is, on a scene with an image offset (see
+   * realignedNote). Must run before positions are compared, or the misplaced notes look moved and
+   * overwrite pins that are right. Imported notes are the ones created with a `hidden` flag.
+   */
+  async realignNotes(scene) {
+    if (flag(scene, "pinsAligned")) return;
+    const img = flag(scene, "mapImage"), rect = this.rect(scene);
+    const offset = imageOffset(scene);
+    const moves = [];
+    for (const n of scene.notes) {
+      const f = flags(n);
+      if (!f.featureId || f.exclude) continue;
+      const to = realignedNote({ x: n.x, y: n.y }, { pos: f.pos, imported: f.hidden !== undefined }, img, rect, offset);
+      if (to) moves.push({ _id: n.id, ...to });
+    }
+    if (moves.length) {
+      await scene.updateEmbeddedDocuments("Note", moves, syncOpt());
+      this.E.log(`map "${scene.name}": ${moves.length} note(s) lined up with their LegendKeeper pins`);
+    }
+    await scene.update({ [`flags.${MODULE_ID}.pinsAligned`]: true }, syncOpt());
   }
 
   linkedScenes() {
@@ -317,6 +341,7 @@ export class MapSync {
     let features;
     try { features = await this.client.listFeatures(resourceId, documentId); }
     catch (err) { if (err instanceof LKError && err.status === 404) return; throw err; }
+    await this.realignNotes(scene);
     const pins = features.filter(f => f.type === "pin" && Array.isArray(f.pos));
     const byId = new Map(features.map(f => [f.id, f]));
     const hiddenOf = f => isFeatureHidden(f, byId);
@@ -439,6 +464,7 @@ export class MapSync {
     const fid = flag(note, "featureId");
     if (!fid) return this.pushNoteCreate(note, scene);
     if (!get(S.pushNotes)) return;
+    await this.realignNotes(scene);
     // a note pointing at an entry that isn't in LK yet: create that page first so the pin can link it
     if (note.entry && !flag(note.entry, "resourceId")) await this.E.journals.pushEntryCreate(note.entry);
     const { params, pos } = this.featureParams(note, scene);
@@ -466,7 +492,7 @@ export class MapSync {
         newId = await this.recreateFeature(rid, did, next);
       }
     } catch (err) {
-      if (err instanceof LKError && err.status === 404) { await note.update({ [`flags.${MODULE_ID}.-=featureId`]: null }, syncOpt()); return; }
+      if (err instanceof LKError && err.status === 404) { await note.update(dropFlags("featureId"), syncOpt()); return; }
       throw err;
     }
     if (newId !== fid) { this.forget(fid); this.known()[newId] = 1; }

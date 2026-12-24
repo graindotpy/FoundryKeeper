@@ -17,6 +17,7 @@
  * alphabetical Foundry folder shows names, not sorts, so that first pass uses the names.
  */
 import { MODULE_ID, syncOpt, S, get, flag } from "./settings.js";
+import { dropFlags } from "./compat.js";
 
 /** LK pre-order position of every in-scope resource (siblings by rank, then id). */
 export function lkPositions(scope) {
@@ -247,7 +248,7 @@ export class OrderSync {
         if (flag(d, "lkRank") !== rankOf(d)) u[`flags.${MODULE_ID}.lkRank`] = rankOf(d);
       }
       // the first push is over once both sides are recorded
-      if (flag(d, "fCreated") !== undefined) u[`flags.${MODULE_ID}.-=fCreated`] = null;
+      if (flag(d, "fCreated") !== undefined) Object.assign(u, dropFlags("fCreated"));
       if (Object.keys(u).length > 1) updates.push(u);
     }
     if (updates.length) {

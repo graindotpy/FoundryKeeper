@@ -169,6 +169,20 @@ test("spans with colours become color/highlight runs", () => {
   assert.deepEqual(b[0].content, [{ text: "x", color: "#FF0000", highlight: "#00FF00" }]);
 });
 
+test("an image caption stays a caption where Foundry has them (v14), and a tooltip where it doesn't", () => {
+  const html = `<figure><img src="map.png" alt="A map"><figcaption>The old mill &amp; yard</figcaption></figure>`;
+  const [b] = htmlToBlocks(html, ctx);
+  assert.deepEqual(b, { kind: "image", url: "map.png", alt: "A map", title: "The old mill & yard" });
+  b.id = "img1";
+  const v14 = blocksToHtml([b], { ...ctx, captions: true });
+  assert.equal(v14, `<figure data-lk-id="img1"><img src="map.png" alt="A map"><figcaption>The old mill &amp; yard</figcaption></figure>`);
+  const cache = indexBlocks([b]);
+  assert.deepEqual(htmlToBlocks(v14, { ...ctx, cache }), [b], "round trip keeps the block and its id");
+  assert.deepEqual(htmlToBlocks(v14.replace(/<figcaption>.*<\/figcaption>/, ""), { ...ctx, cache }), [{ id: "img1", kind: "image", url: "map.png", alt: "A map" }], "caption removed");
+  assert.equal(blocksToHtml([b], ctx), `<p data-lk-id="img1"><img src="map.png" alt="A map" title="The old mill &amp; yard"></p>`);
+  assert.doesNotMatch(blocksToHtml([{ kind: "image", url: "a.png" }], { captions: true }), /figure/);
+});
+
 test("mapImageUrls rewrites and drops", () => {
   const out = mapImageUrls([{ kind: "image", url: "a" }, { kind: "quote", children: [{ kind: "image", url: "b" }] }],
     u => u === "a" ? "A" : null);

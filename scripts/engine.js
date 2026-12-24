@@ -12,6 +12,7 @@ import { JournalSync } from "./journal-sync.js";
 import { MapSync } from "./map-sync.js";
 import { CalendarSync } from "./calendar-sync.js";
 import { fitLkImage } from "./geometry.js";
+import { dropFlags, mainLevel, sceneImage } from "./compat.js";
 
 const LK_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const LK_ASSET_HOST = /^https:\/\/assets\.legendkeeper\.com\//;
@@ -356,10 +357,8 @@ export class SyncEngine {
     const strip = d => {
       const f = d.flags?.[MODULE_ID];
       if (!f) return null;
-      const u = { _id: d.id };
-      let any = false;
-      for (const k of SyncEngine.LINK_KEYS) if (k in f) { u[`flags.${MODULE_ID}.-=${k}`] = null; any = true; }
-      return any ? u : null;
+      const linked = SyncEngine.LINK_KEYS.filter(k => k in f);
+      return linked.length ? { _id: d.id, ...dropFlags(...linked) } : null;
     };
     let n = 0;
     const batch = async (cls, docs, opts = {}) => {
@@ -485,9 +484,20 @@ export class SyncEngine {
       if (!guard(options) || !get(S.syncScenes)) return;
       this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
     });
+    // Foundry v14 keeps a scene's image on its levels, which are documents of their own
+    const imageChanged = scene => sceneImage(scene) !== (flag(scene, "bgSrc") ?? null);
+    const onLevel = (level, options) => {
+      const scene = level.parent;
+      if (!guard(options) || !get(S.syncScenes) || game.scenes.get(scene?.id) !== scene || !imageChanged(scene)) return;
+      this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
+    };
+    Hooks.on("createLevel", (level, options) => onLevel(level, options));
+    Hooks.on("updateLevel", (level, changes, options) => { if (mainLevel(level.parent)?.id === level.id) onLevel(level, options); });
+    Hooks.on("deleteLevel", (level, options) => onLevel(level, options));
     Hooks.on("updateScene", (scene, changes, options) => {
       if (!guard(options) || !get(S.syncScenes)) return;
       const relevant = "name" in changes || foundry.utils.hasProperty(changes, "background.src") ||
+        (("levels" in changes || "initialLevel" in changes) && imageChanged(scene)) ||
         foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.exclude`);
       if (relevant) this.enqueue(`map for "${scene.name}"`, () => M.pushScene(scene));
       if ("active" in changes && changes.active && !M.sceneOff(scene)) this.enqueue(`pins for "${scene.name}"`, () => flag(scene, "mapImage") && M.syncPins(scene));

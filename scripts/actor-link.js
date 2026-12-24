@@ -12,6 +12,7 @@
 import { MODULE_ID, S, get, flag } from "./settings.js";
 import { LKClient, LK_APP } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
+import { menuEntry } from "./compat.js";
 
 export const LINK_FLAG = "lkPage";
 
@@ -224,18 +225,18 @@ export function registerActorLinks() {
   Hooks.on("getActorContextOptions", (app, options) => {
     const actorOf = li => game.actors.get((li.closest?.("[data-entry-id]") ?? li).dataset.entryId);
     options.push(
-      {
-        name: "Open in LegendKeeper",
-        icon: '<i class="fa-solid fa-book-atlas"></i>',
-        condition: li => !!actorLink(actorOf(li)),
-        callback: li => open(linkUrl(actorLink(actorOf(li)))),
-      },
-      {
-        name: "Link to LegendKeeper page",
-        icon: '<i class="fa-solid fa-link"></i>',
-        condition: li => game.user.isGM && !!actorOf(li),
-        callback: li => openLinkPicker(actorOf(li)),
-      },
+      menuEntry({
+        label: "Open in LegendKeeper",
+        icon: "fa-solid fa-book-atlas",
+        visible: li => !!actorLink(actorOf(li)),
+        run: li => open(linkUrl(actorLink(actorOf(li)))),
+      }),
+      menuEntry({
+        label: "Link to LegendKeeper page",
+        icon: "fa-solid fa-link",
+        visible: li => game.user.isGM && !!actorOf(li),
+        run: li => openLinkPicker(actorOf(li)),
+      }),
     );
   });
 }

@@ -13,6 +13,7 @@
  */
 import { MODULE_ID, S, get, flag } from "./settings.js";
 import { LKError, LK_APP } from "./lk-client.js";
+import { menuEntry } from "./compat.js";
 import { buildMatcher, autoLinkHtml, autoLinkBlocks } from "./autolink.js";
 
 const ARCHIVE_FOLDER = "LegendKeeper (deleted)";
@@ -304,22 +305,22 @@ export class AutoLinker {
     });
     const entryOf = li => game.journal.get((li.closest?.("[data-entry-id]") ?? li).dataset.entryId);
     Hooks.on("getJournalEntryContextOptions", (app, options) => {
-      options.push({
-        name: "Auto-link names",
-        icon: '<i class="fa-solid fa-link"></i>',
-        condition: li => !!entryOf(li)?.isOwner,
-        callback: li => this.linkEntry(entryOf(li)),
-      });
+      options.push(menuEntry({
+        label: "Auto-link names",
+        icon: "fa-solid fa-link",
+        visible: li => !!entryOf(li)?.isOwner,
+        run: li => this.linkEntry(entryOf(li)),
+      }));
     });
     Hooks.on("getFolderContextOptions", (app, options) => {
       if (app.documentName !== "JournalEntry") return;
       const folderOf = li => game.folders.get((li.closest?.("[data-folder-id]") ?? li.parentElement)?.dataset.folderId);
-      options.push({
-        name: "Auto-link names in this folder",
-        icon: '<i class="fa-solid fa-link"></i>',
-        condition: li => game.user.isGM && !!folderOf(li),
-        callback: li => this.linkFolder(folderOf(li)),
-      });
+      options.push(menuEntry({
+        label: "Auto-link names in this folder",
+        icon: "fa-solid fa-link",
+        visible: li => game.user.isGM && !!folderOf(li),
+        run: li => this.linkFolder(folderOf(li)),
+      }));
     });
     const linker = this;
     game.settings.registerMenu(MODULE_ID, "autoLink", {

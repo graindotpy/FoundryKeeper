@@ -70,8 +70,8 @@ async function idle(timeout = 60000) {
 }
 async function login() {
   await page.goto(`${FOUNDRY}/join`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('select[name="userid"]', { timeout: 30000 });
-  await page.selectOption('select[name="userid"]', { label: env("FOUNDRY_USER") });
+  await page.waitForSelector('select[name="userid"], select[name="userId"]', { timeout: 30000 });
+  await page.selectOption('select[name="userid"], select[name="userId"]', { label: env("FOUNDRY_USER") });
   await page.fill('input[name="password"]', PW);
   await page.click('button[name="join"]');
   await page.waitForURL(/\/game/, { timeout: 30000 });
@@ -188,7 +188,13 @@ try {
     const e = await marker(tl);
     await ev(async () => { const st = game.foundrykeeper.engine.state.calendar; st.eventId = null; st.minutes = null; });
     await ev(() => game.time.advance(-3 * 24 * 3600));
+    // dnd5e 6 recovers items and advances bastions when days pass; lining up the clocks must not count
+    await ev(() => { window.FK_DAYS = []; window.FK_DAYS_HOOK = Hooks.on("updateWorldTime", (t, dt, o) => FK_DAYS.push({ dt, deltas: { ...o?.dnd5e?.deltas } })); });
     await reconcile();
+    const passed = await ev(() => { Hooks.off("updateWorldTime", FK_DAYS_HOOK); return FK_DAYS; });
+    assert.equal(passed.length, 1);
+    assert.ok(passed[0].dt >= 3 * 24 * 3600 - 60);
+    assert.ok(Object.values(passed[0].deltas).every(d => d === 0), JSON.stringify(passed));
     const st = await ev(() => game.foundrykeeper.engine.state.calendar);
     assert.equal(st.eventId, e.id);
     assert.equal(await ev(() => game.foundrykeeper.calendar.now()), e.start);
