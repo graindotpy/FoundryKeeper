@@ -219,7 +219,20 @@ async function gmPage(b, m, user = "claude2", needsModule = true) {
   await page.goto(`${url(m)}/join`);
   await page.selectOption('select[name="userid"], select[name="userId"]', { label: user }); // renamed in v14
   await page.click('button[name="join"]');
-  await page.waitForFunction(need => window.game?.ready === true && (!need || !!game.foundrykeeper), needsModule, { timeout: 120000 });
+  await page.waitForFunction(() => window.game?.ready === true, null, { timeout: 120000 });
+  if (needsModule) {
+    // the v14 seed world has no active modules: switch ours on in this instance's private world
+    const state = await page.evaluate(async () => {
+      const mod = game.modules.get("foundrykeeper");
+      if (!mod) return "missing";
+      if (mod.active) return "active";
+      await game.settings.set("core", "moduleConfiguration", { ...game.settings.get("core", "moduleConfiguration"), foundrykeeper: true });
+      return "enabled";
+    });
+    if (state === "missing") throw new Error("Foundry doesn't list FoundryKeeper: check the module link and its compatibility in module.json");
+    if (state === "enabled") { console.log("  switched FoundryKeeper on in this world"); await page.reload(); }
+    await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper, null, { timeout: 120000 });
+  }
   return { ctx, page };
 }
 
