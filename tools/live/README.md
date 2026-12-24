@@ -57,6 +57,27 @@ from Zima's world.
 PATCH calls go through a local copy of `relay/server.mjs` on 127.0.0.1:30199 (started by `run`),
 because the public relay only answers CORS for the real Foundry origins.
 
+## Foundry v14
+
+`~/Documents/FoundryKeeper/live-test-v14` is a second home with the same layout, for Foundry 14 and
+dnd5e 6. Point the tool (and any module's `tests/live/run-live.mjs`) at it with `FK_LIVE_HOME`:
+
+```powershell
+$env:FK_LIVE_HOME="$HOME\Documents\FoundryKeeper\live-test-v14"
+node "$env:FK_LIVE_HOME\repo\tools\live\fk-live.mjs" sessions v14a 2
+```
+
+Nothing is shared with the v13 home, so both can run at the same time. Its `home.json` sets:
+
+- `basePort` (30300): instances take 30301 and up, the PATCH relay takes `basePort` + 99. Without a
+  `home.json` the base is 30100.
+- `node`: the Node that runs Foundry, relative to the home. Foundry 14 needs Node 24 or 26, so this home
+  has its own portable copy and the PC's Node stays as it is.
+
+`seed` refuses to run in a home with a `home.json`, because Zima's Foundry version would replace this one.
+Its `seed/` was made by hand: Foundry updated with its own updater, dnd5e from its GitHub release, and the
+test world migrated once and copied back, so new instances start already migrated.
+
 ## The real limit: LegendKeeper's request budget
 
 The PC easily runs many Foundry servers and GM sessions at once (6 GMs log in in about 7 s on the GPU).

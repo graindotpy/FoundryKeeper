@@ -20,6 +20,7 @@
  * Env: FK_LIVE_HOME (default ~/Documents/FoundryKeeper/live-test: foundry-app/, seed/, instances/, node_modules/),
  *      FK_SECRETS (default ~/.foundrykeeper/secrets: lkAPIKey.txt), FOUNDRY_LICENSE (default: the local Foundry
  *      install's Config/license.json), ZIMA (default admin@192.168.4.148), plus ONLY/KEEP passed through to e2e.
+ * For Foundry v14, set FK_LIVE_HOME to live-test-v14 (its home.json sets its own ports and Node; see README.md).
  */
 import { spawn, execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, openSync, symlinkSync, lstatSync, unlinkSync } from "node:fs";
@@ -36,8 +37,13 @@ const LICENSE = process.env.FOUNDRY_LICENSE ?? join(process.env.LOCALAPPDATA ?? 
 const ZIMA = process.env.ZIMA ?? "admin@192.168.4.148";
 const WORLD = "legendkeeper-testing-world";
 const PROJECT = "cmxdglxwu00do45rc9es0f43x"; // LK "Claude Testing" (scratch)
-const BASE_PORT = 30100;
-const RELAY_PORT = 30199; // local copy of relay/server.mjs: the public relay only answers CORS for the real Foundry origins
+// A second home (e.g. live-test-v14, another Foundry generation) says in its home.json which ports and which
+// Node its servers use, so it can run beside the default one: { "basePort": 30300, "node": "node/node.exe" }
+const HOME_JSON = join(HOME, "home.json");
+const homeConf = existsSync(HOME_JSON) ? JSON.parse(readFileSync(HOME_JSON, "utf8")) : {};
+const BASE_PORT = homeConf.basePort ?? 30100;
+const NODE = homeConf.node ? resolve(HOME, homeConf.node) : process.execPath; // runs Foundry itself
+const RELAY_PORT = BASE_PORT + 99; // local copy of relay/server.mjs: the public relay only answers CORS for the real Foundry origins
 const win = process.platform === "win32";
 
 const die = m => { console.error(m); process.exit(1); };
@@ -64,6 +70,7 @@ function link(target, at) {
 }
 
 function seed() {
+  if (existsSync(HOME_JSON)) die(`${HOME} has its own Foundry version (home.json): seeding from Zima would replace it. See tools/live/README.md`);
   // the test world is LevelDB: copy it only while Zima's Foundry is stopped
   const up = spawnSync("curl", ["-s", "-m", "3", "http://192.168.4.148:25530/api/status"]).stdout?.toString();
   if (up && !process.argv.includes("--force")) die("Zima's Foundry is running: copy the world while it is stopped (or pass --force)");
@@ -82,15 +89,16 @@ function init(name, moduleDir = CHECKOUT, project, keyFileArg) {
   if (existsSync(join(d, "instance.json"))) die(`instance "${name}" exists (stop it and delete ${d} to start over)`);
   if (!existsSync(join(HOME, "foundry-app/main.js"))) die("no Foundry app: run seed first");
   if (!existsSync(LICENSE)) die(`no Foundry license at ${LICENSE} (set FOUNDRY_LICENSE)`);
-  // skip folders without instance.json (another init still running, or one that failed part-way)
-  const used = (existsSync(join(HOME, "instances")) ? readdirSync(join(HOME, "instances")) : [])
-    .map(n => { try { return JSON.parse(readFileSync(join(HOME, "instances", n, "instance.json"), "utf8")).port; } catch { return 0; } });
-  let port = BASE_PORT + 1; while (used.includes(port)) port++;
   for (const p of ["Config", "Data/modules", "Data/systems", "Data/worlds", "Logs"]) mkdirSync(join(d, p), { recursive: true });
   cpSync(LICENSE, join(d, "Config/license.json"));
   link(join(HOME, "seed/Data/systems/dnd5e"), join(d, "Data/systems/dnd5e"));
   cpSync(join(HOME, "seed/Data/worlds", WORLD), join(d, "Data/worlds", WORLD), { recursive: true });
   link(moduleDir, join(d, "Data/modules/foundrykeeper"));
+  // pick the port last, right before it is recorded, so inits running at the same time don't choose the same one
+  // (folders without instance.json are inits still running, or ones that failed part-way)
+  const used = (existsSync(join(HOME, "instances")) ? readdirSync(join(HOME, "instances")) : [])
+    .map(n => { try { return JSON.parse(readFileSync(join(HOME, "instances", n, "instance.json"), "utf8")).port; } catch { return 0; } });
+  let port = BASE_PORT + 1; while (used.includes(port)) port++;
   writeFileSync(join(d, "instance.json"), JSON.stringify({ name, port, module: resolve(moduleDir), fresh: true,
     ...(project ? { project, keyFile: resolve(keyFileArg ?? die("--project needs --key-file")) } : {}) }, null, 1));
   console.log(`instance ${name}: ${url({ port })}, module ${resolve(moduleDir)}`);
@@ -100,7 +108,7 @@ async function start(name) {
   const m = meta(name), d = instDir(name);
   if (await status(m)) return m;
   const log = openSync(join(d, "Logs/server.log"), "a");
-  const child = spawn(process.execPath, ["-r", join(HERE, "bind-localhost.cjs"), join(HOME, "foundry-app/main.js"),
+  const child = spawn(NODE, ["-r", join(HERE, "bind-localhost.cjs"), join(HOME, "foundry-app/main.js"),
     `--dataPath=${d}`, `--port=${m.port}`, "--noupnp", `--world=${WORLD}`], { detached: true, stdio: ["ignore", log, log], windowsHide: true,
     env: { ...process.env, FK_IDLE_LOCKS: join(d, "test.lock") } }); // stops itself after 10 min without a test
   child.unref();
@@ -178,12 +186,12 @@ async function browser() {
   const { chromium } = await import(pathToFileURL(join(HOME, "node_modules/playwright-core/index.mjs")).href);
   return chromium.launch({ channel: "chrome", headless: !process.env.HEADED, args: ["--enable-gpu", "--ignore-gpu-blocklist"] });
 }
-async function gmPage(b, m, user = "claude2") {
+async function gmPage(b, m, user = "claude2", needsModule = true) {
   const ctx = await b.newContext({ viewport: { width: 1600, height: 1000 } }), page = await ctx.newPage();
   await page.goto(`${url(m)}/join`);
   await page.selectOption('select[name="userid"]', { label: user });
   await page.click('button[name="join"]');
-  await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper, null, { timeout: 120000 });
+  await page.waitForFunction(need => window.game?.ready === true && (!need || !!game.foundrykeeper), needsModule, { timeout: 120000 });
   return { ctx, page };
 }
 
@@ -315,8 +323,8 @@ async function sessions(name, n = 4) {
   const m = await start(name), b = await browser(), t0 = Date.now();
   try {
     const res = await Promise.all(Array.from({ length: n }, async (_, i) => {
-      const { ctx, page } = await gmPage(b, m, `claude${i + 2}`);
-      const r = await page.evaluate(() => { const gl = canvas.app.renderer.gl, x = gl.getExtension("WEBGL_debug_renderer_info"); return `${game.user.name}: ${gl.getParameter(x.UNMASKED_RENDERER_WEBGL)}`; });
+      const { ctx, page } = await gmPage(b, m, `claude${i + 2}`, false);
+      const r = await page.evaluate(() => { const gl = canvas.app.renderer.gl, x = gl.getExtension("WEBGL_debug_renderer_info"); return `${game.user.name}: Foundry ${game.version}, ${game.system.id} ${game.system.version}, ${gl.getParameter(x.UNMASKED_RENDERER_WEBGL)}`; });
       await page.evaluate(() => game.logOut()).catch(() => {}); await ctx.close(); return r;
     }));
     console.log(res.join("\n"), `\n${n} GM sessions in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
