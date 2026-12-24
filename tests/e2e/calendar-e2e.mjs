@@ -70,8 +70,8 @@ async function idle(timeout = 60000) {
 }
 async function login() {
   await page.goto(`${FOUNDRY}/join`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('select[name="userid"]', { timeout: 30000 });
-  await page.selectOption('select[name="userid"]', { label: env("FOUNDRY_USER") });
+  await page.waitForSelector('select[name="userid"], select[name="userId"]', { timeout: 30000 });
+  await page.selectOption('select[name="userid"], select[name="userId"]', { label: env("FOUNDRY_USER") });
   await page.fill('input[name="password"]', PW);
   await page.click('button[name="join"]');
   await page.waitForURL(/\/game/, { timeout: 30000 });

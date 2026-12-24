@@ -96,8 +96,8 @@ const entryByName = name => ev(n => { const e = game.journal.getName(n); return 
 
 try {
   await page.goto(`${FOUNDRY}/join`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector('select[name="userid"]', { timeout: 30000 });
-  await page.selectOption('select[name="userid"]', { label: env("FOUNDRY_USER") });
+  await page.waitForSelector('select[name="userid"], select[name="userId"]', { timeout: 30000 });
+  await page.selectOption('select[name="userid"], select[name="userId"]', { label: env("FOUNDRY_USER") });
   if (PW) await page.fill('input[name="password"]', PW);
   await page.click('button[name="join"]');
   await page.waitForURL(/\/game/, { timeout: 30000 });
@@ -877,6 +877,7 @@ try {
       return o;
     });
     assert.ok(offset[0] && offset[1], `the scene has an image offset: ${offset}`);
+    if (await ev(() => game.release.generation) === 13) assert.deepEqual(offset, [60, -40], "the worked-out offset is the one older versions added");
     await syncPins();
     assert.deepEqual(await rel(), [1920, 960], "the note is back on its pin");
     const feats = (await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}/features`)).data;
