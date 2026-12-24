@@ -371,6 +371,6 @@ switch (cmd) {
   case "status": await statusAll(); break;
   case "reset": { const release = lock(name, "reset"); process.on("exit", () => cleanUp(release)); await reset(name); break; }
   case "run": await run(name, rest[0], mod); break;
-  case "sessions": process.on("exit", () => cleanUp()); await sessions(name, Number(rest[0] ?? 4)); break;
+  case "sessions": { const release = lock(name, "sessions"); process.on("exit", () => cleanUp(release)); await sessions(name, Number(rest[0] ?? 4)); break; }
   default: console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0]);
 }
