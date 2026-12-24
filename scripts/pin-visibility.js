@@ -6,6 +6,7 @@
  * object is made invisible to players. GMs still see it, faded like a hidden token.
  */
 import { MODULE_ID } from "./settings.js";
+import { flagChanged } from "./compat.js";
 
 /** Is this feature hidden in LK, itself or through any folder above it? */
 export function isFeatureHidden(feature, byId) {
@@ -39,7 +40,6 @@ export function registerPinVisibility() {
   });
   // a pin hidden or revealed in LK: Foundry doesn't refresh a note for a flag change, so do it here
   Hooks.on("updateNote", (doc, changes) => {
-    const f = changes.flags?.[MODULE_ID];
-    if (f && ("hidden" in f || "-=hidden" in f)) doc.object?.renderFlags.set({ refreshState: true });
+    if (flagChanged(changes, "hidden")) doc.object?.renderFlags.set({ refreshState: true });
   });
 }

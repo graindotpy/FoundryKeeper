@@ -7,6 +7,7 @@
  * leader for them over the module socket while the panel is open.
  */
 import { MODULE_ID, flag } from "./settings.js";
+import { dropFlags } from "./compat.js";
 import { escapeHtml } from "./convert.js";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
@@ -292,7 +293,7 @@ export class FoundryKeeperStatus extends ApplicationV2 {
   static async #onKeepBoth(event, target) {
     const c = FoundryKeeperStatus.#conflict(target);
     if (!c) return;
-    await c.copy.update({ [`flags.${MODULE_ID}.-=conflict`]: null, [`flags.${MODULE_ID}.conflictKept`]: true });
+    await c.copy.update({ ...dropFlags("conflict"), [`flags.${MODULE_ID}.conflictKept`]: true });
     if (this.expanded === c.copy.uuid) this.expanded = null;
     this.render();
   }

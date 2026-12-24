@@ -12,6 +12,7 @@
 import { MODULE_ID, S, get, set, flag } from "./settings.js";
 import { LK_APP, newLkId } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
+import { menuEntry } from "./compat.js";
 import { parseChatCommand, resourceUri, buildEventParams, foundryDateText, laneParams, DETAIL } from "./timeline-core.js";
 
 const SOCKET = `module.${MODULE_ID}`;
@@ -416,26 +417,26 @@ export function registerTimelineControls() {
   Hooks.on("getHeaderControlsJournalEntrySheet", headerControl);
 
   const entryOf = coll => li => coll.get((li.closest?.("[data-entry-id]") ?? li).dataset.entryId);
-  const menu = getDoc => ({
-    name: "Log timeline event",
-    icon: '<i class="fa-solid fa-timeline"></i>',
-    condition: li => game.user.isGM && !!get(S.projectId) && !!getDoc(li),
-    callback: li => open(getDoc(li)),
+  const menu = getDoc => menuEntry({
+    label: "Log timeline event",
+    icon: "fa-solid fa-timeline",
+    visible: li => game.user.isGM && !!get(S.projectId) && !!getDoc(li),
+    run: li => open(getDoc(li)),
   });
   Hooks.on("getJournalEntryContextOptions", (app, options) => { options.push(menu(entryOf(game.journal))); });
   Hooks.on("getSceneContextOptions", (app, options) => { options.push(menu(entryOf(game.scenes))); });
   Hooks.on("getChatMessageContextOptions", (app, options) => {
     const msgOf = li => game.messages.get((li.closest?.("[data-message-id]") ?? li).dataset.messageId);
-    options.push({
-      name: "Log as timeline event",
-      icon: '<i class="fa-solid fa-timeline"></i>',
-      condition: li => game.user.isGM && !!get(S.projectId) && !msgOf(li)?.getFlag(MODULE_ID, "timelineEvent"),
-      callback: li => {
+    options.push(menuEntry({
+      label: "Log as timeline event",
+      icon: "fa-solid fa-timeline",
+      visible: li => game.user.isGM && !!get(S.projectId) && !msgOf(li)?.getFlag(MODULE_ID, "timelineEvent"),
+      run: li => {
         const m = msgOf(li);
         const text = (m?.flavor ? `${m.flavor}: ` : "") + (new DOMParser().parseFromString(m?.content ?? "", "text/html").body.textContent ?? "");
         open(null, text.replace(/\s+/g, " ").trim().slice(0, 200));
       },
-    });
+    }));
   });
 
   // Undo on the confirmation card

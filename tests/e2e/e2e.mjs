@@ -75,6 +75,9 @@ const context = browser.contexts()[0] ?? await browser.newContext({ viewport: { 
 const page = await context.newPage();
 page.on("console", m => { if (/FoundryKeeper/.test(m.text())) console.log("   [fk]", m.text().replace("FoundryKeeper | ", "")); });
 page.on("pageerror", e => console.log("   [pageerror]", e.message));
+// Foundry warns with a stack trace when a module uses something a later version removes
+const deprecations = new Set();
+page.on("console", m => { if (/deprecated|Backwards-compatible support will be removed/i.test(m.text()) && /modules\/foundrykeeper\//.test(m.text())) deprecations.add(m.text().slice(0, 1500)); });
 const ev = (fn, arg) => page.evaluate(fn, arg);
 const results = [];
 let aborted = false;
@@ -99,6 +102,11 @@ try {
   await page.click('button[name="join"]');
   await page.waitForURL(/\/game/, { timeout: 30000 });
   await page.waitForFunction(() => window.game?.ready === true && !!game.foundrykeeper, null, { timeout: 120000 });
+  // the module's own helpers for what differs between Foundry versions, for building fixtures
+  console.log(await ev(async () => {
+    window.FKC = await import(foundry.utils.getRoute("modules/foundrykeeper/scripts/compat.js"));
+    return `Foundry ${game.version}, ${game.system.id} ${game.system.version}`;
+  }));
 
   // the test's own scope
   const roots = (await lk("GET", "/resources?parentId=root&limit=100")).data;
@@ -330,7 +338,7 @@ try {
   });
 
   await step("scene: a Foundry scene creates an LK map", async () => {
-    await ev(() => Scene.create({ folder: window.FK_SCENES, name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, background: { src: "nue/defaultscene/fvtt-background.webp" } }));
+    await ev(() => Scene.create({ folder: window.FK_SCENES, name: "FK E2E Map", width: 3840, height: 1920, padding: 0.25, ...FKC.sceneImageData("nue/defaultscene/fvtt-background.webp", "Ground") }));
     await idle(180000);
     const f = await ev(() => game.scenes.getName("FK E2E Map").flags.foundrykeeper);
     assert.ok(f?.resourceId && f?.documentId && f?.mapImage, JSON.stringify(f));
@@ -813,13 +821,66 @@ try {
     assert.equal(after - before, 0, "no LK writes when nothing changed");
   });
 
+  await step("scene-image: changing a scene's image re-uploads its LK map", async () => {
+    // on v14 the image belongs to the level the scene opens on, and other levels don't count
+    await ev(async () => {
+      const make = async (name, w, h) => {
+        const c = Object.assign(document.createElement("canvas"), { width: w, height: h });
+        const g = c.getContext("2d"); g.fillStyle = "#446688"; g.fillRect(0, 0, w, h);
+        const blob = await new Promise(r => c.toBlob(r, "image/png"));
+        const FP = foundry.applications.apps.FilePicker.implementation;
+        return (await FP.upload("data", `worlds/${game.world.id}`, new File([blob], name, { type: "image/png" }), {}, { notify: false })).path;
+      };
+      window.FK_IMG = [await make("fk-e2e-a.png", 600, 400), await make("fk-e2e-b.png", 900, 500), await make("fk-e2e-c.png", 700, 300)];
+      await Scene.create({ folder: window.FK_SCENES, name: "FK E2E Image", width: 600, height: 400, padding: 0, ...FKC.sceneImageData(FK_IMG[0], "Ground") });
+    });
+    await idle();
+    const size = async () => {
+      const f = await ev(() => game.scenes.getName("FK E2E Image").flags.foundrykeeper);
+      const { mapImage } = await lk("GET", `/resources/${f.resourceId}/docs/${f.documentId}`);
+      return [mapImage.width, mapImage.height];
+    };
+    assert.deepEqual(await size(), [600, 400]);
+    await ev(async () => {
+      const scene = game.scenes.getName("FK E2E Image");
+      if (!scene.levels) return scene.update({ "background.src": FK_IMG[1] });
+      await scene.createEmbeddedDocuments("Level", [{ name: "Upstairs", elevation: { bottom: 20, top: 40 }, background: { src: FK_IMG[2] } }]);
+      await FKC.mainLevel(scene).update({ "background.src": FK_IMG[1] });
+    });
+    await idle();
+    assert.deepEqual(await size(), [900, 500]);
+    if (!await ev(() => !!game.scenes.getName("FK E2E Image").levels)) return;
+    await ev(async () => { const scene = game.scenes.getName("FK E2E Image"); await scene.update({ initialLevel: scene.levels.getName("Upstairs").id }); });
+    await idle();
+    assert.deepEqual(await size(), [700, 300], "the map follows the level the scene opens on");
+  });
+
+  await step("menus: the module's entries are in the journal and scene right-click menus", async () => {
+    for (const [tab, name] of [["journal", "FK E2E Gilded Goose"], ["scenes", "FK E2E Map"]]) {
+      const items = await ev(async ({ tab, name }) => {
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const app = ui[tab]; app.activate?.(); await wait(300);
+        const id = app.collection.getName(name).id;
+        const li = app.element.querySelector(`[data-entry-id="${id}"]`);
+        for (let f = li.closest(".folder"); f; f = f.parentElement.closest(".folder")) f.classList.add("expanded");
+        const r = li.getBoundingClientRect();
+        li.dispatchEvent(new PointerEvent("contextmenu", { bubbles: true, cancelable: true, view: window, button: 2, clientX: r.x + 5, clientY: r.y + 5 }));
+        await wait(600);
+        const out = [...document.querySelectorAll("#context-menu .context-item, .context-menu .context-item")].map(x => x.textContent.trim());
+        await ui.context?.close?.({ animate: false });
+        return out;
+      }, { tab, name });
+      assert.ok(items.includes("Open in LegendKeeper") && items.includes("Toggle LegendKeeper sync"), `${tab}: ${JSON.stringify(items)}`);
+    }
+  });
+
   await step("bulk-to-lk: one-off copy Foundry → LK with ongoing sync off", async () => {
     await ev(async () => { await game.settings.set("foundrykeeper", "enabled", false); await game.foundrykeeper.engine.refresh(); });
     await page.waitForFunction(() => !game.foundrykeeper.engine.running, null, { timeout: 10000 });
     await ev(async () => {
       const f = await Folder.create({ name: "FK Bulk Folder", type: "JournalEntry", folder: window.FK_ROOT });
       const e = await JournalEntry.create({ folder: window.FK_ROOT, name: "FK Bulk Foundry Lore", folder: f.id, pages: [{ name: "Lore", type: "text", text: { content: "<p>Old Foundry lore.</p>" } }] });
-      const s = await Scene.create({ folder: window.FK_SCENES, name: "FK Bulk Scene", width: 3840, height: 1920, padding: 0, background: { src: "nue/defaultscene/fvtt-background.webp" } });
+      const s = await Scene.create({ folder: window.FK_SCENES, name: "FK Bulk Scene", width: 3840, height: 1920, padding: 0, ...FKC.sceneImageData("nue/defaultscene/fvtt-background.webp", "Ground") });
       await s.createEmbeddedDocuments("Note", [{ x: 1000, y: 500, entryId: e.id }]);
     });
     await sleep(1500);
@@ -889,7 +950,7 @@ try {
     assert.match(localLore.pages[0].html, /Local only edit/, "local edit kept in Foundry");
     const e = await entryByName("FK Bulk LK Lore");
     assert.match(e.pages[0].html, /LK-born lore/);
-    const sc = await ev(() => { const s = game.scenes.getName("FK Bulk LK Map"); return s && { src: s.background.src, w: s.width, h: s.height,
+    const sc = await ev(() => { const s = game.scenes.getName("FK Bulk LK Map"); return s && { src: FKC.sceneImage(s), w: s.width, h: s.height,
       notes: s.notes.map(n => ({ x: n.x - s.dimensions.sceneX, y: n.y - s.dimensions.sceneY, entryId: n.entryId })) }; });
     assert.ok(sc, "scene created");
     assert.match(sc.src, /^worlds\/[^/]+\/foundrykeeper\//);
@@ -929,6 +990,10 @@ try {
     assert.equal(await ev(() => game.foundrykeeper.engine.constructor.countLinks()), before.links, "nothing unlinked");
     assert.equal(await ev(() => game.foundrykeeper.engine.state.projectId), PROJECT);
     // (a real switch, which unlinks every link in the world, isn't exercised in this shared world)
+  });
+
+  await step("deprecations: FoundryKeeper uses nothing this Foundry version is about to remove", async () => {
+    assert.deepEqual([...deprecations], []);
   });
 } finally {
   if (savedSettings) {

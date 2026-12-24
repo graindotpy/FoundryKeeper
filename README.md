@@ -1,9 +1,9 @@
 # FoundryKeeper
 
-A Foundry VTT (v13) module that keeps a world in step with a [LegendKeeper](https://www.legendkeeper.com) project.
+A Foundry VTT (v13 and v14) module that keeps a world in step with a [LegendKeeper](https://www.legendkeeper.com) project.
 
 - **Journals sync both ways.** A journal entry created or edited in Foundry appears in LegendKeeper, and a page created or edited in LegendKeeper appears in Foundry. Renames, moves between folders, and deletions follow too.
-- **Scenes become LegendKeeper maps (one way).** Each scene with an image background gets a LegendKeeper map with that image. Renaming the scene or changing its background updates the map. Nothing on the LegendKeeper map changes the scene, except pins:
+- **Scenes become LegendKeeper maps (one way).** Each scene with an image background gets a LegendKeeper map with that image. Renaming the scene or changing its background updates the map. A Foundry v14 scene with several levels gets one map, showing the level the scene opens on, with the notes of every level as pins. Nothing on the LegendKeeper map changes the scene, except pins:
 - **Pins become map notes.** A pin on a scene's LegendKeeper map appears on the scene as a map note, linked to the synced journal entry for the page the pin points at. Notes you add on the scene go back to LegendKeeper as pins, and moving either moves the other.
 
 - **Calendar (optional).** Link a LegendKeeper timeline and its calendar (built-in or your own) becomes Foundry's world calendar, so the in-game date is the same in both. A "Current date" event on that timeline follows Foundry's world time, and dragging it in LegendKeeper changes the date in Foundry.

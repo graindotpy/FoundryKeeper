@@ -1,6 +1,7 @@
 import { MODULE_ID, S, get, set, flag } from "./settings.js";
 import { LKClient, LK_APP } from "./lk-client.js";
 import { escapeHtml } from "./convert.js";
+import { menuEntry } from "./compat.js";
 
 const { ApplicationV2 } = foundry.applications.api;
 const t = (k, d) => game.i18n.has?.(`FOUNDRYKEEPER.${k}`) ? game.i18n.localize(`FOUNDRYKEEPER.${k}`) : d;
@@ -273,22 +274,22 @@ export function registerDocumentControls() {
   Hooks.on("getHeaderControlsJournalEntrySheet", addOpen);
   Hooks.on("getHeaderControlsSceneConfig", addOpen);
 
-  const exclusionOption = (getDoc) => ({
-    name: "Toggle LegendKeeper sync",
-    icon: '<i class="fa-solid fa-arrows-rotate"></i>',
-    condition: li => game.user.isGM && !!getDoc(li),
-    callback: async li => {
+  const exclusionOption = (getDoc) => menuEntry({
+    label: "Toggle LegendKeeper sync",
+    icon: "fa-solid fa-arrows-rotate",
+    visible: li => game.user.isGM && !!getDoc(li),
+    run: async li => {
       const doc = getDoc(li);
       const ex = !!doc.getFlag(MODULE_ID, "exclude");
       await doc.setFlag(MODULE_ID, "exclude", !ex);
       ui.notifications.info(`${doc.name}: LegendKeeper sync ${ex ? "on" : "off"}`);
     },
   });
-  const openOption = (getDoc) => ({
-    name: "Open in LegendKeeper",
-    icon: '<i class="fa-solid fa-book-atlas"></i>',
-    condition: li => !!lkUrlFor(getDoc(li)),
-    callback: li => window.open(lkUrlFor(getDoc(li)), "_blank", "noopener"),
+  const openOption = (getDoc) => menuEntry({
+    label: "Open in LegendKeeper",
+    icon: "fa-solid fa-book-atlas",
+    visible: li => !!lkUrlFor(getDoc(li)),
+    run: li => window.open(lkUrlFor(getDoc(li)), "_blank", "noopener"),
   });
   const entryOf = coll => li => coll.get((li.closest?.("[data-entry-id]") ?? li).dataset.entryId);
   Hooks.on("getJournalEntryContextOptions", (app, options) => {

@@ -4,7 +4,7 @@
  * LK: a feature `pos` is [lat, lng] in the map image's frame. With bounds [[south, west], [north, east]],
  *   x = (lng - west) * width / (east - west),  y = (north - lat) * height / (north - south)
  * Foundry: a scene's background image fills the scene rectangle (dimensions.sceneX/Y/Width/Height),
- *   shifted by background.offsetX/Y.
+ *   which already includes the scene's image offset.
  */
 
 export function lkPosToPixel(pos, img) {
@@ -18,18 +18,18 @@ export function pixelToLkPos({ x, y }, img) {
   return [north - y * (north - south) / img.height, west + x * (east - west) / img.width];
 }
 
-/** @param {{sceneX:number, sceneY:number, sceneWidth:number, sceneHeight:number, offsetX?:number, offsetY?:number}} rect */
+/** @param {{sceneX:number, sceneY:number, sceneWidth:number, sceneHeight:number}} rect */
 export function pixelToScene({ x, y }, img, rect) {
   return {
-    x: Math.round(rect.sceneX + (rect.offsetX ?? 0) + x * rect.sceneWidth / img.width),
-    y: Math.round(rect.sceneY + (rect.offsetY ?? 0) + y * rect.sceneHeight / img.height),
+    x: Math.round(rect.sceneX + x * rect.sceneWidth / img.width),
+    y: Math.round(rect.sceneY + y * rect.sceneHeight / img.height),
   };
 }
 
 export function sceneToPixel({ x, y }, img, rect) {
   return {
-    x: (x - rect.sceneX - (rect.offsetX ?? 0)) * img.width / rect.sceneWidth,
-    y: (y - rect.sceneY - (rect.offsetY ?? 0)) * img.height / rect.sceneHeight,
+    x: (x - rect.sceneX) * img.width / rect.sceneWidth,
+    y: (y - rect.sceneY) * img.height / rect.sceneHeight,
   };
 }
 

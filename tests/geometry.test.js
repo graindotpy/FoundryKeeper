@@ -12,10 +12,10 @@ test("LK pos <-> image pixel matches the documented formula", () => {
   assert.deepEqual(p, [-25, 50]);
 });
 
-test("LK pos <-> Foundry scene point, with padding, scaling and offset", () => {
-  const rect = { sceneX: 400, sceneY: 300, sceneWidth: 2048, sceneHeight: 1536, offsetX: 10, offsetY: -20 };
+test("LK pos <-> Foundry scene point, with padding and scaling", () => {
+  const rect = { sceneX: 400, sceneY: 300, sceneWidth: 2048, sceneHeight: 1536 };
   const pt = lkPosToScene([-96, 128], img, rect); // image centre
-  assert.deepEqual(pt, { x: 400 + 10 + 1024, y: 300 - 20 + 768 });
+  assert.deepEqual(pt, { x: 400 + 1024, y: 300 + 768 });
   const back = sceneToLkPos(pt, img, rect);
   assert.ok(samePos(back, [-96, 128], img));
 });

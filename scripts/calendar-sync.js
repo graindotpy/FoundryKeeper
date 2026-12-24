@@ -187,6 +187,18 @@ export function registerCalendarSettings() {
   game.settings.register(MODULE_ID, CS.spec, { scope: "world", config: false, type: Object, default: {}, onChange: reapply });
   game.settings.register(MODULE_ID, CS.timeline, { scope: "world", config: false, type: String, default: "", onChange: reapply });
   applyCalendar();
+  Hooks.on("updateWorldTime", ignoreAlignment);
+}
+
+/**
+ * dnd5e 6 reads a jump of the world clock as time passing: items recover their daily uses, bastions
+ * advance and a "days have passed" card is posted. Lining Foundry's clock up with a newly linked
+ * timeline can jump centuries, so tell dnd5e that no day went by. It works out the days before this
+ * hook (registered at init) and acts on them after it (registered at ready).
+ */
+export function ignoreAlignment(_worldTime, _dt, options) {
+  const deltas = options?.[MODULE_ID]?.aligning && options.dnd5e?.deltas;
+  if (deltas) for (const k of Object.keys(deltas)) deltas[k] = 0;
 }
 
 // ------------------------------------------------------------------ the public API
@@ -287,7 +299,7 @@ export class CalendarSync {
       if (event) {
         st.eventId = event.id; st.laneId = event.laneId;
         if (st.minutes === null || st.minutes === undefined || st.minutes === foundryMinutes) {
-          await this.setFoundryTime(event.start, `the "${MARKER_NAME}" event in LegendKeeper`);
+          await this.setFoundryTime(event.start, `the "${MARKER_NAME}" event in LegendKeeper`, { aligning: true });
           st.minutes = event.start;
           return;
         }
@@ -364,11 +376,15 @@ export class CalendarSync {
     this.E.log(`calendar: LegendKeeper date set to ${current.formatDate(minutes, "time")}`);
   }
 
-  async setFoundryTime(minutes, from) {
+  /**
+   * Set Foundry's clock from LegendKeeper. `aligning`: the two clocks are being lined up (a first
+   * link), so the jump isn't in-game time going by.
+   */
+  async setFoundryTime(minutes, from, { aligning = false } = {}) {
     const seconds = minutes * SECONDS_PER_MINUTE;
     // keep the seconds within the minute Foundry already had
     const keep = secondsInMinute(game.time.worldTime);
-    await game.time.set(seconds + keep, { [MODULE_ID]: true });
+    await game.time.set(seconds + keep, { [MODULE_ID]: aligning ? { aligning } : true });
     this.E.log(`calendar: Foundry date set from ${from} to ${current.formatDate(minutes, "time")}`);
   }
 
