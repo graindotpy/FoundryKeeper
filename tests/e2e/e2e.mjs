@@ -886,7 +886,7 @@ try {
   });
 
   await step("menus: the module's entries are in the journal and scene right-click menus", async () => {
-    for (const [tab, name] of [["journal", "FK E2E Gilded Goose"], ["scenes", "FK E2E Map"]]) {
+    for (const [tab, name] of [["journal", "FK E2E Gilded Goose"], ["scenes", "FK E2E Map Renamed"]]) {
       const items = await ev(async ({ tab, name }) => {
         const wait = ms => new Promise(r => setTimeout(r, ms));
         const app = ui[tab]; app.activate?.(); await wait(300);
